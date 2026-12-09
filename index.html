@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="theme-color" content="#0b0820">
+<title>Orbit Hop</title>
+<style>
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #05030f;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: none;
+  }
+  canvas { display: block; position: absolute; inset: 0; margin: auto; }
+  #mute {
+    position: fixed; top: 12px; right: 12px; z-index: 2;
+    width: 40px; height: 40px; border-radius: 50%;
+    border: 1px solid rgba(255,255,255,.25); background: rgba(255,255,255,.08);
+    color: #fff; font-size: 18px; cursor: pointer;
+  }
+  #mute:focus-visible { outline: 2px solid #ffd76a; }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Orbit Hop game"></canvas>
+<button id="mute" title="Toggle sound (M)" aria-label="Toggle sound">🔊</button>
+<script>
+"use strict";
+
+// ---------- Setup ----------
+const W = 400, H = 700;               // logical playfield size
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+let scale = 1;
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  scale = Math.min(window.innerWidth / W, window.innerHeight / H);
+  canvas.style.width = W * scale + "px";
+  canvas.style.height = H * scale + "px";
+  canvas.width = Math.round(W * scale * dpr);
+  canvas.height = Math.round(H * scale * dpr);
+  ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+resize();
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const TAU = Math.PI * 2;
+
+// ---------- Sound ----------
+let audio = null;
+let muted = localStorage.getItem("orbithop-muted") === "1";
+const muteBtn = document.getElementById("mute");
+function updateMuteBtn() { muteBtn.textContent = muted ? "🔇" : "🔊"; }
+updateMuteBtn();
+function toggleMute() {
+  muted = !muted;
+  localStorage.setItem("orbithop-muted", muted ? "1" : "0");
+  updateMuteBtn();
+}
+muteBtn.addEventListener("pointerdown", e => { e.stopPropagation(); });
+muteBtn.addEventListener("click", e => { e.stopPropagation(); toggleMute(); muteBtn.blur(); });
+
+function beep(freq, dur = 0.12, type = "sine", vol = 0.15, slide = 0) {
+  if (muted) return;
+  try {
+    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === "suspended") audio.resume();
+    const t = audio.currentTime;
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(freq, t);
+    if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(40, freq + slide), t + dur);
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(audio.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+  } catch (_) { /* audio unavailable */ }
+}
+const sfx = {
+  launch: () => beep(320, 0.15, "triangle", 0.12, 260),
+  land: (n) => beep(440 * Math.pow(1.06, n % 12), 0.18, "sine", 0.18),
+  star: () => { beep(988, 0.08, "square", 0.06); setTimeout(() => beep(1319, 0.12, "square", 0.06), 60); },
+  lose: () => beep(300, 0.5, "sawtooth", 0.1, -240),
+};
+
+// ---------- Background starfield ----------
+const bgStars = Array.from({ length: 140 }, () => ({
+  x: Math.random() * W, y: Math.random() * H,
+  r: Math.random() * 1.4 + 0.2, depth: rand(0.05, 0.4), tw: Math.random() * TAU,
+}));
+
+// ---------- Game state ----------
+const PALETTES = [
+  ["#ff9a8b", "#c2415a"], ["#8be9fd", "#2b6cb0"], ["#b8f28b", "#2f855a"],
+  ["#ffd76a", "#c05621"], ["#d6a4ff", "#6b46c1"], ["#ff8fd8", "#b83280"],
+];
+
+let state = "title";        // title | play | over
+let planets, stars, particles, trail;
+let player, camY, score, best, landed, shake, overTimer, flash;
+best = +localStorage.getItem("orbithop-best") || 0;
+
+function makePlanet(x, y, i) {
+  const difficulty = Math.min(i / 30, 1);
+  const r = rand(20, 34) - difficulty * 6;
+  const moving = i > 6 && Math.random() < 0.25 + difficulty * 0.35;
+  return {
+    x, baseX: x, y, r,
+    colors: PALETTES[i % PALETTES.length],
+    ring: Math.random() < 0.3,
+    moving, phase: Math.random() * TAU,
+    amp: moving ? rand(40, 90) : 0,
+    speed: rand(0.6, 1.2) + difficulty * 0.6,
+    index: i, visited: false, pulse: 0,
+  };
+}
+
+function addPlanet() {
+  const prev = planets[planets.length - 1];
+  const i = prev.index + 1;
+  const difficulty = Math.min(i / 30, 1);
+  const gap = rand(160, 220) + difficulty * 50;
+  let x;
+  do { x = rand(70, W - 70); } while (Math.abs(x - prev.baseX) < 80);
+  const p = makePlanet(x, prev.y - gap, i);
+  planets.push(p);
+  // star between the two planets, sometimes
+  if (Math.random() < 0.65) {
+    const t = rand(0.35, 0.65);
+    stars.push({
+      x: clamp(prev.baseX + (x - prev.baseX) * t + rand(-50, 50), 30, W - 30),
+      y: prev.y + (p.y - prev.y) * t,
+      spin: Math.random() * TAU, taken: false,
+    });
+  }
+}
+
+function reset() {
+  planets = [makePlanet(W / 2, H - 170, 0)];
+  planets[0].visited = true;
+  stars = []; particles = []; trail = [];
+  for (let i = 0; i < 6; i++) addPlanet();
+  const home = planets[0];
+  player = {
+    mode: "orbit", planet: home, angle: -Math.PI / 2, dir: 1,
+    orbitR: home.r + 20, x: 0, y: 0, vx: 0, vy: 0, flight: 0,
+  };
+  camY = home.y - H * 0.72;
+  score = 0; landed = 0; shake = 0; overTimer = 0; flash = 0;
+}
+reset();
+
+function orbitSpeed() { return 2.4 + Math.min(landed, 40) * 0.045; } // rad/s
+
+function burst(x, y, color, n = 18, power = 160) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * TAU, s = rand(0.3, 1) * power;
+    particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: rand(0.4, 0.8), max: 0.8, color });
+  }
+}
+
+// ---------- Input ----------
+function press() {
+  if (state === "title") { state = "play"; reset(); beep(660, 0.1); return; }
+  if (state === "over") { if (overTimer > 0.5) { state = "play"; reset(); beep(660, 0.1); } return; }
+  if (player.mode === "orbit") {
+    const p = player.planet;
+    const speed = Math.max(orbitSpeed() * player.orbitR, 330);
+    // tangent direction of travel
+    const tx = -Math.sin(player.angle) * player.dir, ty = Math.cos(player.angle) * player.dir;
+    player.vx = tx * speed; player.vy = ty * speed;
+    player.mode = "fly"; player.flight = 0; player.from = p;
+    sfx.launch();
+    burst(player.x, player.y, "#ffffff", 8, 80);
+  }
+}
+window.addEventListener("pointerdown", e => { e.preventDefault(); press(); });
+window.addEventListener("keydown", e => {
+  if (e.repeat) return;
+  if (e.code === "Space" || e.code === "Enter" || e.code === "ArrowUp") { e.preventDefault(); press(); }
+  if (e.code === "KeyM") toggleMute();
+});
+
+// ---------- Update ----------
+function gameOver() {
+  state = "over"; overTimer = 0; shake = 14; flash = 0.4;
+  sfx.lose();
+  burst(player.x, player.y, "#ff6b6b", 30, 220);
+  if (score > best) { best = score; localStorage.setItem("orbithop-best", best); }
+}
+
+function update(dt, time) {
+  // planets move
+  for (const p of planets) {
+    if (p.moving) p.x = p.baseX + Math.sin(time * p.speed + p.phase) * p.amp;
+    p.pulse = Math.max(0, p.pulse - dt * 2);
+  }
+
+  if (state === "play") {
+    if (player.mode === "orbit") {
+      const p = player.planet;
+      player.angle += player.dir * orbitSpeed() * dt;
+      player.x = p.x + Math.cos(player.angle) * player.orbitR;
+      player.y = p.y + Math.sin(player.angle) * player.orbitR;
+    } else {
+      player.x += player.vx * dt; player.y += player.vy * dt;
+      player.flight += dt;
+      // capture by a planet
+      for (const p of planets) {
+        if (p === player.from && player.flight < 0.35) continue;
+        const dx = player.x - p.x, dy = player.y - p.y;
+        const d = Math.hypot(dx, dy);
+        if (d < p.r + 30) {
+          player.mode = "orbit"; player.planet = p;
+          player.orbitR = p.r + 20;
+          player.angle = Math.atan2(dy, dx);
+          // keep spinning the way we were travelling
+          const cross = dx * player.vy - dy * player.vx;
+          player.dir = cross >= 0 ? 1 : -1;
+          p.pulse = 1;
+          if (!p.visited) {
+            p.visited = true; landed++;
+            const gained = Math.max(1, p.index - (player.from ? player.from.index : 0));
+            score += gained;
+            sfx.land(landed);
+            burst(p.x, p.y, p.colors[0], 22, 180);
+          } else {
+            beep(260, 0.08, "sine", 0.08);
+          }
+          break;
+        }
+      }
+      // lost in space
+      const sy = player.y - camY;
+      if (player.mode === "fly" && (player.x < -20 || player.x > W + 20 || sy < -40 || sy > H + 40 || player.flight > 3)) {
+        gameOver();
+      }
+    }
+    // stars
+    for (const s of stars) {
+      if (!s.taken && Math.hypot(player.x - s.x, player.y - s.y) < 22) {
+        s.taken = true; score += 3; sfx.star();
+        burst(s.x, s.y, "#ffd76a", 14, 140);
+      }
+    }
+    // trail
+    trail.push({ x: player.x, y: player.y });
+    if (trail.length > 22) trail.shift();
+
+    // camera follows the current/last planet
+    const focus = player.mode === "orbit" ? player.planet : player.from;
+    const target = Math.min(focus.y - H * 0.72, camY);
+    camY += (target - camY) * Math.min(1, dt * 3);
+
+    // generate & clean up
+    while (planets[planets.length - 1].y > camY - H) addPlanet();
+    planets = planets.filter(p => p.y < camY + H + 200 || p === player.planet || p === player.from);
+    stars = stars.filter(s => s.y < camY + H + 100);
+  } else {
+    overTimer += dt;
+    if (state === "title") {
+      // idle orbit on the title screen
+      const p = player.planet;
+      player.angle += orbitSpeed() * dt;
+      player.x = p.x + Math.cos(player.angle) * player.orbitR;
+      player.y = p.y + Math.sin(player.angle) * player.orbitR;
+    }
+  }
+
+  for (const s of stars) s.spin += dt * 2;
+  for (const q of particles) { q.x += q.vx * dt; q.y += q.vy * dt; q.vx *= 0.96; q.vy *= 0.96; q.life -= dt; }
+  particles = particles.filter(q => q.life > 0);
+  shake = Math.max(0, shake - dt * 40);
+  flash = Math.max(0, flash - dt);
+}
+
+// ---------- Draw ----------
+function drawPlanet(p, time) {
+  const g = ctx.createRadialGradient(p.x - p.r * 0.4, p.y - p.r * 0.4, p.r * 0.1, p.x, p.y, p.r);
+  g.addColorStop(0, p.colors[0]); g.addColorStop(1, p.colors[1]);
+
+  // glow
+  ctx.save();
+  ctx.globalAlpha = 0.18 + p.pulse * 0.4;
+  ctx.fillStyle = p.colors[0];
+  ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 10 + p.pulse * 14, 0, TAU); ctx.fill();
+  ctx.restore();
+
+  // capture zone hint
+  ctx.save();
+  ctx.strokeStyle = "rgba(255,255,255,0.08)";
+  ctx.setLineDash([4, 8]);
+  ctx.lineDashOffset = -time * 10;
+  ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 20, 0, TAU); ctx.stroke();
+  ctx.restore();
+
+  if (p.ring) {
+    ctx.save();
+    ctx.strokeStyle = p.colors[0]; ctx.globalAlpha = 0.5; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.ellipse(p.x, p.y, p.r * 1.6, p.r * 0.45, -0.35, Math.PI, TAU); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill();
+  // craters
+  ctx.fillStyle = "rgba(0,0,0,0.15)";
+  ctx.beginPath(); ctx.arc(p.x + p.r * 0.3, p.y + p.r * 0.2, p.r * 0.22, 0, TAU); ctx.fill();
+  ctx.beginPath(); ctx.arc(p.x - p.r * 0.25, p.y + p.r * 0.45, p.r * 0.12, 0, TAU); ctx.fill();
+  if (p.ring) {
+    ctx.save();
+    ctx.strokeStyle = p.colors[0]; ctx.globalAlpha = 0.8; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.ellipse(p.x, p.y, p.r * 1.6, p.r * 0.45, -0.35, 0, Math.PI); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawStar(x, y, r, spin) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(spin);
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rr = i % 2 ? r * 0.45 : r, a = i * Math.PI / 5 - Math.PI / 2;
+    ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr);
+  }
+  ctx.closePath();
+  ctx.fillStyle = "#ffd76a"; ctx.shadowColor = "#ffd76a"; ctx.shadowBlur = 12;
+  ctx.fill();
+  ctx.restore();
+}
+
+function text(str, x, y, size, color = "#fff", align = "center", weight = 700) {
+  ctx.font = `${weight} ${size}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+  ctx.textAlign = align; ctx.textBaseline = "middle";
+  ctx.fillStyle = color; ctx.fillText(str, x, y);
+}
+
+function draw(time) {
+  // background
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  const hue = (230 + (-camY / 40)) % 360;
+  bg.addColorStop(0, `hsl(${hue}, 55%, 8%)`);
+  bg.addColorStop(1, `hsl(${(hue + 40) % 360}, 50%, 14%)`);
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+
+  for (const s of bgStars) {
+    const y = ((s.y - camY * s.depth) % H + H) % H;
+    ctx.globalAlpha = 0.5 + Math.sin(time * 2 + s.tw) * 0.35;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(s.x, y, s.r, s.r);
+  }
+  ctx.globalAlpha = 1;
+
+  ctx.save();
+  if (shake > 0) ctx.translate(rand(-shake, shake) * 0.5, rand(-shake, shake) * 0.5);
+  ctx.translate(0, -camY);
+
+  for (const p of planets) drawPlanet(p, time);
+  for (const s of stars) if (!s.taken) drawStar(s.x, s.y, 10, s.spin);
+
+  // trail
+  for (let i = 0; i < trail.length; i++) {
+    const t = trail[i], a = i / trail.length;
+    ctx.globalAlpha = a * 0.6;
+    ctx.fillStyle = "#8be9fd";
+    ctx.beginPath(); ctx.arc(t.x, t.y, 2 + a * 4, 0, TAU); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // player
+  if (state !== "over") {
+    ctx.save();
+    ctx.shadowColor = "#8be9fd"; ctx.shadowBlur = 18;
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath(); ctx.arc(player.x, player.y, 8, 0, TAU); ctx.fill();
+    ctx.restore();
+    // aim hint while orbiting
+    if (player.mode === "orbit" && state === "play") {
+      const tx = -Math.sin(player.angle) * player.dir, ty = Math.cos(player.angle) * player.dir;
+      ctx.strokeStyle = "rgba(139,233,253,0.35)"; ctx.lineWidth = 2; ctx.setLineDash([3, 6]);
+      ctx.beginPath(); ctx.moveTo(player.x, player.y); ctx.lineTo(player.x + tx * 60, player.y + ty * 60); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  for (const q of particles) {
+    ctx.globalAlpha = Math.max(0, q.life / q.max);
+    ctx.fillStyle = q.color;
+    ctx.fillRect(q.x - 2, q.y - 2, 4, 4);
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  if (flash > 0) { ctx.fillStyle = `rgba(255,80,80,${flash * 0.6})`; ctx.fillRect(0, 0, W, H); }
+
+  // HUD & screens
+  if (state === "play") {
+    text(score, W / 2, 50, 44);
+    text(`BEST ${best}`, W / 2, 84, 13, "rgba(255,255,255,0.55)", "center", 600);
+  } else if (state === "title") {
+    ctx.fillStyle = "rgba(5,3,15,0.45)"; ctx.fillRect(0, 0, W, H);
+    text("ORBIT HOP", W / 2, 170, 52);
+    text("Tap to let go. Hop from planet to planet.", W / 2, 225, 16, "rgba(255,255,255,0.8)", "center", 500);
+    text("Grab stars for bonus points.", W / 2, 250, 16, "rgba(255,255,255,0.8)", "center", 500);
+    const a = 0.55 + Math.sin(time * 4) * 0.45;
+    text("TAP  /  SPACE  TO START", W / 2, 320, 18, `rgba(255,215,106,${a})`);
+    if (best) text(`BEST ${best}`, W / 2, 360, 14, "rgba(255,255,255,0.6)", "center", 600);
+  } else if (state === "over") {
+    ctx.fillStyle = `rgba(5,3,15,${Math.min(0.6, overTimer)})`; ctx.fillRect(0, 0, W, H);
+    text("LOST IN SPACE", W / 2, 190, 36);
+    text(score, W / 2, 270, 72, "#ffd76a");
+    text(score >= best && score > 0 ? "NEW BEST!" : `BEST ${best}`, W / 2, 325, 18, "rgba(255,255,255,0.8)");
+    if (overTimer > 0.5) {
+      const a = 0.55 + Math.sin(time * 4) * 0.45;
+      text("TAP TO TRY AGAIN", W / 2, 400, 18, `rgba(255,255,255,${a})`);
+    }
+  }
+}
+
+// ---------- Loop ----------
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.033, (now - last) / 1000);
+  last = now;
+  const time = now / 1000;
+  update(dt, time);
+  draw(time);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
