@@ -376,7 +376,7 @@ function ruleReply(n,text){
   if(other&&/where/.test(t))return `${other.name}? Last I knew, ${other.name} was ${doing(other)} at ${where(other)}.`;
   if(other){const v=n.opinion[other.id];return v>=6?`${other.name}? The best person I know.`:v>=2?`${other.name} is a good sort. ${other.name} is probably ${doing(other)} right now.`:v<0?`${other.name}… we don’t always see eye to eye.`:`${other.name}? Can’t complain.`}
   if(/\b(news|gossip|heard|happen|rumou?r|new)\b/.test(t)){const m=n.mem.find(m=>m.imp>=1&&!m.told.has('player')&&!(m.gid.startsWith('pl')&&!m.text.includes(' told me')));
-    if(m){m.told.add('player');return pick(['Did you hear? ','Well, word is ','Between you and me, '])+m.gist+'.'}return 'Nothing new, I’m afraid. Quiet days in Oakhollow.'}
+    if(m){m.told.add('player');if(m.gist.startsWith(n.name+' '))return 'Well, '+m.text.charAt(0).toLowerCase()+m.text.slice(1);return pick(['Did you hear? ','Well, word is ','Between you and me, '])+m.gist+'.'}return 'Nothing new, I’m afraid. Quiet days in Oakhollow.'}
   if(/how are you|how('| a)?re you|how do you feel|feeling/.test(t)){
     if(d.hunger>65)return 'Honestly? I’m starving. I need to eat soon.';if(d.energy<30)return 'Tired. So very tired.';
     if(d.social<35)return 'A bit lonely, to be honest. Glad you stopped by.';return pick(['Can’t complain!','Doing well, thanks for asking.','Not bad at all.'])}
@@ -496,7 +496,7 @@ function moveAlong(n,dist){
 
 /* ================= start state ================= */
 for(const n of P){const b=LOC[n.home];n.x=b.ent[0];n.y=b.ent[1];n.inside=n.home;n.act={kind:'sleep',loc:n.home,label:'sleeping',until:T+5+Math.random()*50}}
-byId.bea.act={kind:'work',loc:'bakery',label:'baking bread',until:T+60};byId.bea.inside='bakery';byId.bea.thought='Early bird gets the warmest oven.';
+byId.bea.act={kind:'work',loc:'bakery',label:'baking bread',until:T+60};byId.bea.inside='bakery';byId.bea.x=LOC.bakery.ent[0];byId.bea.y=LOC.bakery.ent[1];byId.bea.thought='Early bird gets the warmest oven.';
 byId.fern.act=null;
 newDay();
 
@@ -688,7 +688,7 @@ document.getElementById('loadAI').onclick=async()=>{
 };
 if(store.get('model'))modelSel.value=store.get('model');
 setMode(store.get('mode')==='endpoint'?'endpoint':'rules');
-window.TownBrain={useCustom(fn){Brain.custom=fn;setMode('custom')},villagers:P,brain:Brain,player};
+window.TownBrain={useCustom(fn){Brain.custom=fn;setMode('custom')},villagers:P,brain:Brain,player,loc:id=>LOC[id]};
 
 /* ================= main loop ================= */
 let last=performance.now(),sideT=0,clockEl=document.getElementById('clock');
