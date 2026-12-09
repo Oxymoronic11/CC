@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="theme-color" content="#0b0820">
 <title>Orbit Hop</title>
+<meta name="claude:search" content="Orbit Hop is a one-button arcade game set in space. You circle a planet and tap to let go, trying to get caught by the next planet as you climb upward and grab gold stars. Dark starry background with glowing colorful planets; an endless hopper or one-tap arcade game.">
 <style>
   html, body {
     margin: 0; height: 100%; overflow: hidden;
@@ -29,6 +30,10 @@
 <button id="mute" title="Toggle sound (M)" aria-label="Toggle sound">🔊</button>
 <script>
 "use strict";
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (_) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
+};
 
 // ---------- Setup ----------
 const W = 400, H = 700;               // logical playfield size
@@ -54,13 +59,13 @@ const TAU = Math.PI * 2;
 
 // ---------- Sound ----------
 let audio = null;
-let muted = localStorage.getItem("orbithop-muted") === "1";
+let muted = store.get("orbithop-muted") === "1";
 const muteBtn = document.getElementById("mute");
 function updateMuteBtn() { muteBtn.textContent = muted ? "🔇" : "🔊"; }
 updateMuteBtn();
 function toggleMute() {
   muted = !muted;
-  localStorage.setItem("orbithop-muted", muted ? "1" : "0");
+  store.set("orbithop-muted", muted ? "1" : "0");
   updateMuteBtn();
 }
 muteBtn.addEventListener("pointerdown", e => { e.stopPropagation(); });
@@ -104,7 +109,7 @@ const PALETTES = [
 let state = "title";        // title | play | over
 let planets, stars, particles, trail;
 let player, camY, score, best, landed, shake, overTimer, flash;
-best = +localStorage.getItem("orbithop-best") || 0;
+best = +store.get("orbithop-best") || 0;
 
 function makePlanet(x, y, i) {
   const difficulty = Math.min(i / 30, 1);
@@ -192,7 +197,7 @@ function gameOver() {
   state = "over"; overTimer = 0; shake = 14; flash = 0.4;
   sfx.lose();
   burst(player.x, player.y, "#ff6b6b", 30, 220);
-  if (score > best) { best = score; localStorage.setItem("orbithop-best", best); }
+  if (score > best) { best = score; store.set("orbithop-best", best); }
 }
 
 function update(dt, time) {

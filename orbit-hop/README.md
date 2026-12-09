@@ -19,7 +19,7 @@ Your best score is saved in your browser.
 
 Just open `index.html` in a browser. That's it.
 
-To play on your phone, turn on **GitHub Pages** for this repo (Settings → Pages → deploy from the `main` branch) and open the link it gives you.
+To play on your phone, turn on **GitHub Pages** for this repo (Settings → Pages → deploy from the `main` branch) and open the link it gives you, adding `/orbit-hop/` to the end.
 
 ## What's inside
 
