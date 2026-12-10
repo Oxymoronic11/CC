@@ -51,3 +51,21 @@ On a 4-core CPU the spiking brain takes about 3 times as long as the normal
 one, because the neurons have to be stepped one letter at a time to carry their
 voltage. (On a neuromorphic chip it would be the other way round: a spike is
 just "add this weight", and silent neurons cost nothing.)
+
+## Results (4,500 steps each, Tiny Shakespeare, same test text)
+
+| Brain | Test loss | Bits per letter | Thinking neurons active per letter |
+| --- | --- | --- | --- |
+| Normal | 1.403 | 2.02 | all of them |
+| Spiking | 1.571 | 2.27 | about 7% |
+
+The spiking brain learned faster for the first ~750 steps (leftover charge acts
+like a short memory), then the normal one pulled ahead. Its final score is
+about what the normal brain had after 1,500 steps.
+
+## The web page
+
+`web/` holds the page (`index.html`), the browser engine (`engine.js`, which
+runs both kinds of brain) and `compare.json`. Run `export_web.py out/ web/` to
+add `spiking.json` and `normal.json`, then serve the folder
+(`python -m http.server` inside `web/`) and open it in a browser.
