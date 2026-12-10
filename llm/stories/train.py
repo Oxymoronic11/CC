@@ -1,0 +1,137 @@
+"""
+train.py - train the ~36M "stories" brain on your own computer.
+
+    python train.py                 # train for about 6 hours, then stop
+    python train.py --hours 3       # shorter run
+    python train.py --resume        # carry on after a restart or Ctrl+C
+
+Every few minutes it checks itself on stories it never trained on, saves the best
+version to stories/out/model.pt, and writes a sample story to stories/out/samples.txt.
+"""
+import argparse, csv, math, os, time
+import numpy as np
+import torch
+from common import GPT, GPTConfig, SIZES, HERE, pick_device, load_bins, get_batch, vocab_size, write
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--hours", type=float, default=6.0, help="how long to train (the learning rate schedule fits this)")
+ap.add_argument("--size", default="36m", choices=SIZES)
+ap.add_argument("--batch", type=int, default=32, help="stories snippets per step (lower it if you run out of memory)")
+ap.add_argument("--lr", type=float, default=6e-4)
+ap.add_argument("--eval-minutes", type=float, default=10, help="how often to check progress and save")
+ap.add_argument("--device", default="auto", choices=["auto", "cuda", "dml", "cpu"])
+ap.add_argument("--resume", action="store_true")
+ap.add_argument("--max-steps", type=int, default=0, help="for testing: stop after this many steps")
+args = ap.parse_args()
+
+OUT = os.path.join(HERE, "out")
+os.makedirs(OUT, exist_ok=True)
+CK = os.path.join(OUT, "checkpoint.pt")
+device, dev_name = pick_device(args.device)
+print("Training on", dev_name, flush=True)
+
+train, valid = load_bins()
+cfg = GPTConfig(vocab_size=vocab_size(), **SIZES[args.size])
+model = GPT(cfg)
+# foreach=False keeps the optimizer to simple operations every graphics-card add-on supports.
+opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.1, betas=(0.9, 0.95), foreach=False)
+step, total, best, spent = 0, None, 1e9, 0.0
+if args.resume and os.path.exists(CK):
+    ck = torch.load(CK, map_location="cpu")
+    model.load_state_dict(ck["model"]); opt.load_state_dict(ck["opt"])
+    step, total, best, spent = ck["step"], ck["total"], ck["best"], ck["spent"]
+    print(f"Resuming at step {step:,} of {total:,}", flush=True)
+model.to(device)
+for st in opt.state.values():  # move optimizer memory to the card too
+    for k, v in st.items():
+        if torch.is_tensor(v) and v.dim() > 0:
+            st[k] = v.to(device)
+
+print(f"Model: {model.num_params() / 1e6:.1f}M weights | stories: {len(train) / 1e6:,.0f}M word pieces "
+      f"| memory: {cfg.block_size} pieces", flush=True)
+
+from tokenizers import Tokenizer
+tok = Tokenizer.from_file(os.path.join(HERE, "data", "tokenizer.json"))
+log_path = os.path.join(OUT, "log.csv")
+new_log = not (args.resume and os.path.exists(log_path))
+logf = open(log_path, "w" if new_log else "a", newline="")
+log = csv.writer(logf)
+if new_log:
+    log.writerow(["step", "minutes", "train_loss", "valid_loss", "lr"])
+
+
+@torch.no_grad()
+def evaluate(n=40):
+    model.eval()
+    res = {}
+    for name, d in (("train", train), ("valid", valid)):
+        res[name] = sum(model(*get_batch(d, args.batch, cfg.block_size, device))[1].item() for _ in range(n)) / n
+    model.train()
+    return res
+
+
+def save_checkpoint():
+    torch.save({"model": {k: v.cpu() for k, v in model.state_dict().items()},
+                "opt": opt.state_dict(), "step": step, "total": total, "best": best,
+                "spent": spent + (time.time() - t0)}, CK + ".tmp")
+    os.replace(CK + ".tmp", CK)
+
+
+model.train()
+t0 = time.time()
+last_eval = time.time() if step else 0
+times = []
+first_step = step
+while True:
+    # On a fresh start, time the first 30 steps, then plan how many steps fit in --hours.
+    if total is None and len(times) == 30:
+        sec = float(np.median(times))
+        total = max(100, int(args.hours * 3600 * 0.93 / sec))  # ~7% kept for progress checks
+        print(f"About {sec:.2f} s per step, so planning {total:,} steps "
+              f"(about {total * args.batch * cfg.block_size / 1e6:,.0f}M word pieces read).", flush=True)
+    plan = total or 10 ** 9
+    lr = args.lr * min(1.0, (step + 1) / 200)  # gentle warm-up for the first 200 steps
+    lr = max(lr * 0.5 * (1 + math.cos(math.pi * min(step, plan) / plan)), args.lr * 0.1) if step >= 200 else lr
+    for g in opt.param_groups:
+        g["lr"] = lr
+
+    done = (total is not None and step >= total) or (args.max_steps and step >= args.max_steps)
+    if done or time.time() - last_eval > args.eval_minutes * 60:
+        L = evaluate()
+        mins = (spent + time.time() - t0) / 60
+        note = ""
+        if L["valid"] < best:
+            best = L["valid"]
+            torch.save({"model": {k: v.cpu() for k, v in model.state_dict().items()}, "config": cfg.__dict__,
+                        "tokenizer": "bpe", "info": {"steps": step, "val": round(best, 4)}},
+                       os.path.join(OUT, "model.pt"))
+            note = " (saved best)"
+        save_checkpoint()
+        log.writerow([step, round(mins, 1), round(L["train"], 4), round(L["valid"], 4), lr]); logf.flush()
+        left = ""
+        if total and step:
+            left = f" | about {(total - step) * (time.time() - t0) / max(1, step - first_step) / 60:,.0f} min left"
+        print(f"step {step:6,} | train {L['train']:.3f} | unseen {L['valid']:.3f} | {mins:6.1f} min{left}{note}", flush=True)
+        sample = write(model, tok, "Once upon a time", device, n=120)
+        with open(os.path.join(OUT, "samples.txt"), "a", encoding="utf-8") as f:
+            f.write(f"--- step {step:,} (unseen loss {L['valid']:.3f}) ---\n{sample}\n\n")
+        print("   sample:", sample[:160].replace("\n", " "), flush=True)
+        last_eval = time.time()
+        if done:
+            break
+
+    ts = time.time()
+    x, y = get_batch(train, args.batch, cfg.block_size, device)
+    _, loss = model(x, y)
+    opt.zero_grad(set_to_none=True)
+    loss.backward()
+    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, foreach=False)
+    opt.step()
+    if total is None:
+        loss.item()  # wait for the card to finish so the timing is real
+        times.append(time.time() - ts)
+    step += 1
+    if step % 100 == 0:
+        print(f"step {step:6,} | loss {loss.item():.3f} | lr {lr:.2e}", flush=True)
+
+print(f"Finished. Best unseen loss {best:.3f}. Try it: python chat.py", flush=True)
