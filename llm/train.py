@@ -25,6 +25,10 @@ SIZES = {
     "tiny":   dict(n_layer=4, n_head=4, n_embd=128, block_size=128, batch_size=32),
     "small":  dict(n_layer=6, n_head=6, n_embd=384, block_size=256, batch_size=64),
     "medium": dict(n_layer=8, n_head=8, n_embd=512, block_size=256, batch_size=64),
+    # ~4.8M parameters with a short memory: about 0.45 s/step on a 4-core CPU.
+    "cpu-big": dict(n_layer=6, n_head=8, n_embd=256, block_size=128, batch_size=32),
+    # ~10M parameters with a short memory: about 1 s/step on a 4-core CPU.
+    "cpu-10m": dict(n_layer=8, n_head=8, n_embd=320, block_size=128, batch_size=32),
 }
 
 
@@ -45,6 +49,7 @@ def main():
     p.add_argument("--steps", type=int, default=3000, help="how many training steps")
     p.add_argument("--lr", type=float, default=1e-3, help="learning rate: how big each nudge is")
     p.add_argument("--eval-every", type=int, default=250)
+    p.add_argument("--log-every", type=int, default=0, help="also print the batch loss every N steps")
     p.add_argument("--device", default=pick_device())
     p.add_argument("--seed", type=int, default=1337)
     args = p.parse_args()
@@ -62,8 +67,11 @@ def main():
 
     # Keep 10% of the text aside. The model never trains on it, so its score
     # there tells us if it is really learning or just memorising.
-    n = int(0.9 * len(data))
-    train_data, val_data = data[:n], data[n:]
+    # Every 10th chunk of 2,000 characters is held back, so the test text is spread
+    # through the whole file (the file's ending might be a different author or style).
+    chunks = data.split(2000)
+    train_data = torch.cat([c for i, c in enumerate(chunks) if i % 10 != 9])
+    val_data = torch.cat([c for i, c in enumerate(chunks) if i % 10 == 9])
     print(f"Text: {len(text):,} characters, {tok.vocab_size} unique. Device: {args.device}")
 
     # ---- 2. Build the model ------------------------------------------------
@@ -129,12 +137,14 @@ def main():
                     save()
                     note = "  (saved)"
                 print(f"step {step:5d} | train loss {losses['train']:.3f} | val loss {losses['val']:.3f}"
-                      f" | {time.time() - start:5.0f}s{note}")
+                      f" | {time.time() - start:5.0f}s{note}", flush=True)
 
             if step == args.steps:
                 break
             x, y = get_batch("train")
             _, loss = model(x, y)
+            if args.log_every and step % args.log_every == 0 and step % args.eval_every:
+                print(f"step {step:5d} | batch loss {loss.item():.3f} | {time.time() - start:5.0f}s", flush=True)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()  # work out which direction to nudge each weight
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
