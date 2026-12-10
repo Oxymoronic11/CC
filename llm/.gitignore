@@ -1,3 +1,8 @@
 out/
 data/*.txt
 __pycache__/
+out-tokens/
+data/books/
+data/*.npy
+data/*.json
+venv/
