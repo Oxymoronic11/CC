@@ -26,7 +26,7 @@ Open **AMD Software: Adrenalin Edition** (right-click the desktop to find it) an
 1. Go to <https://www.python.org/downloads/release/python-31011/> and download **Windows installer (64-bit)**.
 2. Run it and **tick "Add python.exe to PATH"** at the bottom of the first screen, then click Install Now.
 
-Version 3.10 is the one Microsoft tests the graphics-card add-on with. Newer Pythons may not work with it.
+Python 3.10, 3.11 or 3.12 all work. The graphics-card add-on has no version for 3.13 or newer yet. If you already have 3.11, use that and type `py -3.11` instead of `py -3.10` below.
 
 ### 3. Get the code
 On <https://github.com/Oxymoronic11/CC>, click the green **Code** button and then **Download ZIP**. Unzip it somewhere easy, like `Documents\CC`.
@@ -89,7 +89,7 @@ Type the start of a story (or just press Enter for "Once upon a time") and it wr
 - **`py` or `python` is not recognised:** reinstall Python and tick "Add python.exe to PATH".
 - **Out of memory:** use `python train.py --batch 16`.
 - **The graphics card errors or is slower than the CPU:** add `--device cpu`. It works, just slower. Or paste the error to Claude.
-- **The download stops:** run `python prepare.py` again.
+- **The download or conversion stops, or the window closes:** run `python prepare.py` again. It skips the parts that are already done. If it fails again, open `stories\data\prepare_log.txt` and paste the last lines to Claude.
 
 ## Files
 

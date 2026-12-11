@@ -33,19 +33,20 @@ print("Training on", dev_name, flush=True)
 train, valid = load_bins()
 cfg = GPTConfig(vocab_size=vocab_size(), **SIZES[args.size])
 model = GPT(cfg)
+step, total, best, spent = 0, None, 1e9, 0.0
+ck = torch.load(CK, map_location="cpu") if args.resume and os.path.exists(CK) else None
+if ck:
+    model.load_state_dict(ck["model"])
+# Move the model to the graphics card BEFORE making the optimizer. Some add-ons (DirectML) make
+# brand-new weight objects when moving, so an optimizer made earlier would keep nudging the old
+# copies on the CPU and the real model would never learn.
+model.to(device)
 # foreach=False keeps the optimizer to simple operations every graphics-card add-on supports.
 opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.1, betas=(0.9, 0.95), foreach=False)
-step, total, best, spent = 0, None, 1e9, 0.0
-if args.resume and os.path.exists(CK):
-    ck = torch.load(CK, map_location="cpu")
-    model.load_state_dict(ck["model"]); opt.load_state_dict(ck["opt"])
+if ck:
+    opt.load_state_dict(ck["opt"])  # moves its memory onto the same device as the weights
     step, total, best, spent = ck["step"], ck["total"], ck["best"], ck["spent"]
     print(f"Resuming at step {step:,} of {total:,}", flush=True)
-model.to(device)
-for st in opt.state.values():  # move optimizer memory to the card too
-    for k, v in st.items():
-        if torch.is_tensor(v) and v.dim() > 0:
-            st[k] = v.to(device)
 
 print(f"Model: {model.num_params() / 1e6:.1f}M weights | stories: {len(train) / 1e6:,.0f}M word pieces "
       f"| memory: {cfg.block_size} pieces", flush=True)
@@ -131,6 +132,12 @@ while True:
         loss.item()  # wait for the card to finish so the timing is real
         times.append(time.time() - ts)
     step += 1
+    if step == first_step + 300:
+        start_loss = math.log(cfg.vocab_size)
+        if loss.item() > start_loss - 1.0:
+            raise SystemExit(f"Stopped: after 300 steps the loss is still {loss.item():.2f} (it started near {start_loss:.2f}), "
+                             f"so the model isn't learning on {dev_name}. Paste this to Claude, or try --device cpu.")
+        print(f"Check passed: it's learning (loss {start_loss:.2f} -> {loss.item():.2f}).", flush=True)
     if step % 100 == 0:
         print(f"step {step:6,} | loss {loss.item():.3f} | lr {lr:.2e}", flush=True)
 
