@@ -99,3 +99,9 @@ Type the start of a story (or just press Enter for "Once upon a time") and it wr
 - `chat.py` lets the brain write.
 - `common.py` holds the shared bits: device choice, model size, data loading and writing.
 - It uses the same `../model.py` as all the other brains. Only the size and the reading change.
+
+---
+
+## Next: research
+
+Once your stories brain works, try the **"do more with less" race** in [RESEARCH.md](RESEARCH.md). Five brain recipes train for the same time, including one idea of our own, and a chart shows which learns most.
