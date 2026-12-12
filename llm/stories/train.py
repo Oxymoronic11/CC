@@ -12,7 +12,7 @@ version to stories/out/model.pt, and writes a sample story to stories/out/sample
 import argparse, csv, math, os, time
 import numpy as np
 import torch
-from common import SIZES, VARIANTS, HERE, pick_device, load_bins, get_batch, vocab_size, write, build_model
+from common import SimpleAdamW, SIZES, VARIANTS, HERE, pick_device, load_bins, get_batch, vocab_size, write, build_model
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--hours", type=float, default=6.0, help="how long to train (the learning rate schedule fits this)")
@@ -49,8 +49,8 @@ if ck:
 model.to(device)
 if hasattr(model, "retie"):
     model.retie()
-# foreach=False keeps the optimizer to simple operations every graphics-card add-on supports.
-opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.1, betas=(0.9, 0.95), foreach=False)
+# SimpleAdamW keeps the optimizer to simple maths every graphics-card add-on can do on the card.
+opt = SimpleAdamW(model.parameters(), lr=args.lr, weight_decay=0.1, betas=(0.9, 0.95))
 if ck:
     opt.load_state_dict(ck["opt"])  # moves its memory onto the same device as the weights
     step, total, best, spent = ck["step"], ck["total"], ck["best"], ck["spent"]

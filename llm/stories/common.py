@@ -99,3 +99,36 @@ def write(model, tok, prompt, device, n=200, temperature=0.8, top_k=40, stop_at_
         ids.append(nxt)
     model.train()
     return tok.decode(ids)
+
+
+class SimpleAdamW(torch.optim.Optimizer):
+    """The usual AdamW optimizer, written with only basic maths (multiply, add, square root).
+
+    PyTorch's own AdamW uses an operation called "lerp" that the AMD DirectML add-on can't do on the
+    graphics card, so every step it copied all the optimizer memory to the CPU and back. This version
+    does exactly the same maths, and all of it stays on the card. Same state names as torch's AdamW,
+    so old checkpoints still resume."""
+
+    def __init__(self, params, lr=6e-4, betas=(0.9, 0.95), eps=1e-8, weight_decay=0.1):
+        super().__init__(params, dict(lr=lr, betas=betas, eps=eps, weight_decay=weight_decay))
+
+    @torch.no_grad()
+    def step(self):
+        for g in self.param_groups:
+            b1, b2 = g["betas"]
+            for p in g["params"]:
+                if p.grad is None:
+                    continue
+                st = self.state[p]
+                if not st:
+                    st["step"] = torch.tensor(0.0)
+                    st["exp_avg"] = torch.zeros_like(p)
+                    st["exp_avg_sq"] = torch.zeros_like(p)
+                st["step"] += 1
+                t = float(st["step"])
+                m, v, grad = st["exp_avg"], st["exp_avg_sq"], p.grad
+                m.mul_(b1).add_(grad * (1 - b1))               # running average of the nudges
+                v.mul_(b2).add_(grad * grad * (1 - b2))        # running average of their size
+                p.mul_(1 - g["lr"] * g["weight_decay"])        # weight decay: gently shrink every weight
+                denom = (v / (1 - b2 ** t)).sqrt().add_(g["eps"])
+                p.add_(m / denom * (-g["lr"] / (1 - b1 ** t)))
