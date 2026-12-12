@@ -9,14 +9,14 @@ then tells you which is faster and roughly how much it can learn in a night.
 import time
 import numpy as np
 import torch
-from common import GPT, GPTConfig, SIZES, pick_device
+from common import GPT, GPTConfig, SIZES, pick_device, SimpleAdamW
 
 
 def bench(device, steps=20, batch=32):
     torch.manual_seed(0)
     cfg = GPTConfig(vocab_size=4096, **SIZES["36m"])
     m = GPT(cfg).to(device)
-    opt = torch.optim.AdamW(m.parameters(), lr=1e-4, foreach=False)
+    opt = SimpleAdamW(m.parameters(), lr=1e-4)
     x = torch.randint(0, 4096, (batch, cfg.block_size)).to(device)
     times, losses = [], []
     for i in range(steps + 3):
