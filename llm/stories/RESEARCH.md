@@ -41,6 +41,7 @@ For a fairer race, give them more time each with `python race.py --hours 2`. Tha
 ## How to read the results
 
 - **Unseen loss, lower is better.** Differences under about **0.03** can be luck. Above about **0.05** is a real difference at this size.
+- **Judge the finish, not the start.** In pilot tests on the small Shakespeare brain, giving neurons a leaky memory of earlier letters made the brain learn faster at first but finish about 0.08 worse. Sticky only uses its charge to *choose a group*, not inside the neurons, so it may behave differently. Check whether its early lead (if it has one) holds to the end. The pilot scripts are in the project files under `llm-web/research/`.
 - **"Used per word"** is the work done for each word. `wake` and `sticky` store more than they use.
 - **"Pieces read"** shows how much text each one got through in its time. Small, fast brains read more.
 - For `wake` and `sticky`, the progress lines show **group switches** (how often the next word picks a different group) and the **busiest group** (if one group handles over 80% of words, the groups have "collapsed" and it's really just one small brain). The sticky idea should switch less often than `wake`. That's the effect we're looking for, and the question is whether it *also* lowers the loss.
