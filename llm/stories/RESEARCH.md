@@ -1,0 +1,58 @@
+# Research: can a brain do more with less?
+
+**The question:** with the same training time on the same PC, which brain recipe gets the lowest unseen loss? And can an idea of our own beat the known tricks?
+
+This is a real experiment: we don't know the answer yet. Write your guesses down *before* you run it.
+
+## The contestants
+
+All five read the same stories, use the same word pieces and train for the same time. Each one changes **one** thing compared with `base36`.
+
+| Contestant | Weights | Used per word | The idea | What it tests |
+|---|---|---|---|---|
+| `base36` | 36.8M | 36.8M | The brain you already trained. | The baseline to beat. |
+| `small18` | 17.1M | 17.1M | Half as wide, plus **one shared dictionary**: the input table and the output scorer use the same weights. | Is a smaller brain that reads 2× more text better than a big brain that reads less? |
+| `loop18` | 18.5M | 18.5M | **4 layers, each used twice**, plus a shared dictionary. Same thinking per word as base36, half the weights. | Do weights need to be unique, or can a brain re-use its own circuits? |
+| `wake` | 27.4M | 12.0M | **Wake-up groups.** Each layer's neurons are split into 4 groups, and each word wakes just 1 (researchers call this a *mixture of experts*). | Can you store lots of knowledge but only use a bit at a time? |
+| `sticky` | 27.4M | 12.0M | **Our own twist:** wake-up groups with a leaky **charge**, borrowed from the spiking brain. A group that fired for recent words is easier to wake again, the way a spiking neuron's voltage builds up and slowly leaks. How leaky and how strong the charge is are learned during training. | Does remembering recent choices help a story stay on topic? Comparing `sticky` with `wake` isolates exactly this one idea. |
+
+**Is `sticky` new?** Mixtures of experts are well known. Letting the choice of group carry a learned, leaky memory from the previous words is our own design. We haven't checked whether someone has tried exactly this before, so call it "our idea", not "a world first", unless a proper search says otherwise.
+
+## Run it
+
+From `llm\stories` (with `venv\Scripts\activate` first):
+
+```
+python race.py
+```
+
+This runs all 5 contestants for 1.2 hours each, about 6 hours in total, so leave it overnight. It's safe to stop with Ctrl+C. Run it again and it picks up where it left off.
+
+When it's done:
+
+```
+python compare.py
+```
+
+That prints a results table and saves a chart to `stories\out\race.html` (double-click it to open). Each contestant's stories are in `stories\out\<name>\samples.txt`, and you can chat with any of them with `python chat.py sticky` and so on.
+
+For a fairer race, give them more time each with `python race.py --hours 2`. That's 10 hours.
+
+## How to read the results
+
+- **Unseen loss, lower is better.** Differences under about **0.03** can be luck. Above about **0.05** is a real difference at this size.
+- **"Used per word"** is the work done for each word. `wake` and `sticky` store more than they use.
+- **"Pieces read"** shows how much text each one got through in its time. Small, fast brains read more.
+- For `wake` and `sticky`, the progress lines show **group switches** (how often the next word picks a different group) and the **busiest group** (if one group handles over 80% of words, the groups have "collapsed" and it's really just one small brain). The sticky idea should switch less often than `wake`. That's the effect we're looking for, and the question is whether it *also* lowers the loss.
+
+## Write it up
+
+A good research note has:
+
+1. **Question:** the one-line question above.
+2. **Prediction:** your guesses, written before running.
+3. **Method:** 5 contestants, same data, same time each, on an RX 6700 XT.
+4. **Results:** the table and the chart.
+5. **What surprised you, and what you'd test next.** For example: run the winner for longer, try more groups, or try sticky groups with a stronger leak.
+
+One run per contestant is a first look. Real research repeats each run a few times, because luck (random starting weights) can move the loss a little. If two contestants finish within 0.03, re-run both before calling a winner.

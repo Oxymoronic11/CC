@@ -4,6 +4,7 @@ train.py - train the ~36M "stories" brain on your own computer.
     python train.py                 # train for about 6 hours, then stop
     python train.py --hours 3       # shorter run
     python train.py --resume        # carry on after a restart or Ctrl+C
+    python train.py --variant sticky --run sticky --hours 1.2   # one contestant of the research race
 
 Every few minutes it checks itself on stories it never trained on, saves the best
 version to stories/out/model.pt, and writes a sample story to stories/out/samples.txt.
@@ -11,11 +12,13 @@ version to stories/out/model.pt, and writes a sample story to stories/out/sample
 import argparse, csv, math, os, time
 import numpy as np
 import torch
-from common import GPT, GPTConfig, SIZES, HERE, pick_device, load_bins, get_batch, vocab_size, write
+from common import SIZES, VARIANTS, HERE, pick_device, load_bins, get_batch, vocab_size, write, build_model
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--hours", type=float, default=6.0, help="how long to train (the learning rate schedule fits this)")
 ap.add_argument("--size", default="36m", choices=SIZES)
+ap.add_argument("--variant", choices=VARIANTS, help="a contestant from the research race (overrides --size)")
+ap.add_argument("--run", default="", help="name for this run: results go to out/<run>/")
 ap.add_argument("--batch", type=int, default=32, help="stories snippets per step (lower it if you run out of memory)")
 ap.add_argument("--lr", type=float, default=6e-4)
 ap.add_argument("--eval-minutes", type=float, default=10, help="how often to check progress and save")
@@ -24,15 +27,18 @@ ap.add_argument("--resume", action="store_true")
 ap.add_argument("--max-steps", type=int, default=0, help="for testing: stop after this many steps")
 args = ap.parse_args()
 
-OUT = os.path.join(HERE, "out")
+OUT = os.path.join(HERE, "out", args.run) if args.run else os.path.join(HERE, "out")
 os.makedirs(OUT, exist_ok=True)
 CK = os.path.join(OUT, "checkpoint.pt")
 device, dev_name = pick_device(args.device)
 print("Training on", dev_name, flush=True)
 
 train, valid = load_bins()
-cfg = GPTConfig(vocab_size=vocab_size(), **SIZES[args.size])
-model = GPT(cfg)
+model = build_model(vocab_size(), size=args.size, variant=args.variant)
+cfg = model.config
+spec = getattr(model, "spec", {})
+if args.variant:
+    print(f"Contestant '{args.variant}': {VARIANTS[args.variant]['about']}", flush=True)
 step, total, best, spent = 0, None, 1e9, 0.0
 ck = torch.load(CK, map_location="cpu") if args.resume and os.path.exists(CK) else None
 if ck:
@@ -41,6 +47,8 @@ if ck:
 # brand-new weight objects when moving, so an optimizer made earlier would keep nudging the old
 # copies on the CPU and the real model would never learn.
 model.to(device)
+if hasattr(model, "retie"):
+    model.retie()
 # foreach=False keeps the optimizer to simple operations every graphics-card add-on supports.
 opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.1, betas=(0.9, 0.95), foreach=False)
 if ck:
@@ -48,7 +56,8 @@ if ck:
     step, total, best, spent = ck["step"], ck["total"], ck["best"], ck["spent"]
     print(f"Resuming at step {step:,} of {total:,}", flush=True)
 
-print(f"Model: {model.num_params() / 1e6:.1f}M weights | stories: {len(train) / 1e6:,.0f}M word pieces "
+active = model.active_params() if hasattr(model, "active_params") else model.num_params()
+print(f"Model: {model.num_params() / 1e6:.1f}M weights ({active / 1e6:.1f}M used per word) | stories: {len(train) / 1e6:,.0f}M word pieces "
       f"| memory: {cfg.block_size} pieces", flush=True)
 
 from tokenizers import Tokenizer
@@ -58,7 +67,7 @@ new_log = not (args.resume and os.path.exists(log_path))
 logf = open(log_path, "w" if new_log else "a", newline="")
 log = csv.writer(logf)
 if new_log:
-    log.writerow(["step", "minutes", "train_loss", "valid_loss", "lr"])
+    log.writerow(["step", "minutes", "train_loss", "valid_loss", "lr", "pieces_read_M"])
 
 
 @torch.no_grad()
@@ -104,15 +113,17 @@ while True:
         if L["valid"] < best:
             best = L["valid"]
             torch.save({"model": {k: v.cpu() for k, v in model.state_dict().items()}, "config": cfg.__dict__,
-                        "tokenizer": "bpe", "info": {"steps": step, "val": round(best, 4)}},
+                        "spec": spec, "variant": args.variant, "tokenizer": "bpe", "info": {"steps": step, "val": round(best, 4)}},
                        os.path.join(OUT, "model.pt"))
             note = " (saved best)"
         save_checkpoint()
-        log.writerow([step, round(mins, 1), round(L["train"], 4), round(L["valid"], 4), lr]); logf.flush()
+        log.writerow([step, round(mins, 1), round(L["train"], 4), round(L["valid"], 4), lr,
+                      round(step * args.batch * cfg.block_size / 1e6, 1)]); logf.flush()
         left = ""
         if total and step:
             left = f" | about {(total - step) * (time.time() - t0) / max(1, step - first_step) / 60:,.0f} min left"
-        print(f"step {step:6,} | train {L['train']:.3f} | unseen {L['valid']:.3f} | {mins:6.1f} min{left}{note}", flush=True)
+        print(f"step {step:6,} | train {L['train']:.3f} | unseen {L['valid']:.3f} | {mins:6.1f} min{left}{note}"
+              + (model.wake_stats() if hasattr(model, "wake_stats") else ""), flush=True)
         sample = write(model, tok, "Once upon a time", device, n=120)
         with open(os.path.join(OUT, "samples.txt"), "a", encoding="utf-8") as f:
             f.write(f"--- step {step:,} (unseen loss {L['valid']:.3f}) ---\n{sample}\n\n")
@@ -124,8 +135,9 @@ while True:
     ts = time.time()
     x, y = get_batch(train, args.batch, cfg.block_size, device)
     _, loss = model(x, y)
+    aux = model.aux_loss() if hasattr(model, "aux_loss") else None
     opt.zero_grad(set_to_none=True)
-    loss.backward()
+    (loss + 0.01 * aux if aux is not None else loss).backward()
     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, foreach=False)
     opt.step()
     if total is None:
@@ -141,4 +153,10 @@ while True:
     if step % 100 == 0:
         print(f"step {step:6,} | loss {loss.item():.3f} | lr {lr:.2e}", flush=True)
 
-print(f"Finished. Best unseen loss {best:.3f}. Try it: python chat.py", flush=True)
+import json
+json.dump({"run": args.run or "main", "variant": args.variant, "about": VARIANTS[args.variant]["about"] if args.variant else "",
+           "best_unseen_loss": round(best, 4), "steps": step, "minutes": round((spent + time.time() - t0) / 60, 1),
+           "pieces_read_M": round(step * args.batch * cfg.block_size / 1e6, 1),
+           "weights_M": round(model.num_params() / 1e6, 2), "used_per_word_M": round(active / 1e6, 2), "device": dev_name},
+          open(os.path.join(OUT, "result.json"), "w"), indent=1)
+print(f"Finished. Best unseen loss {best:.3f}. Try it: python chat.py" + (f" {args.run}" if args.run else ""), flush=True)

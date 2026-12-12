@@ -1,0 +1,148 @@
+"""
+research_model.py - variations on the GPT in ../model.py, for the "do more with less" race.
+
+Every variant uses the same attention and training. What changes:
+  tie   - one shared dictionary: the input table and the output scorer use the same weights
+  loop  - run the stack of layers several times (same weights, more thinking per word)
+  wake  - "wake-up groups": each layer's neurons are split into groups and every word wakes
+          only ONE group (a mixture of experts). Lots of stored knowledge, little work per word.
+  sticky- our own twist on wake-up groups, borrowed from the spiking brain: each group has a
+          leaky "charge". Groups that fired for recent words are easier to wake again, the way a
+          spiking neuron's voltage builds up. The idea: a story stays on one topic, so the same
+          group should keep handling it, instead of every word starting from scratch.
+"""
+import math
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from model import CausalSelfAttention, MLP, GPTConfig  # noqa: F401  (same parts as every other brain)
+
+
+class WakeGroups(nn.Module):
+    """A layer of neurons split into groups ("experts"). Each word wakes exactly one group."""
+
+    def __init__(self, C, groups, hidden, block_size, sticky):
+        super().__init__()
+        self.G, self.sticky = groups, sticky
+        self.router = nn.Linear(C, groups, bias=False)   # decides which group each word wakes
+        self.w1 = nn.Parameter(torch.randn(groups, C, hidden) * 0.02)
+        self.b1 = nn.Parameter(torch.zeros(groups, hidden))
+        self.w2 = nn.Parameter(torch.randn(groups, hidden, C) * 0.02)
+        self.b2 = nn.Parameter(torch.zeros(groups, C))
+        if sticky:
+            # charge(t) = sum over earlier words k of  leak^(t-k) * (how strongly each group fired at k)
+            d = torch.arange(block_size)
+            dist = (d[:, None] - d[None, :]).float()
+            self.register_buffer("dist", dist.clamp(min=0))
+            self.register_buffer("past", (dist > 0).float())          # strictly earlier words only
+            self.leak_logit = nn.Parameter(torch.tensor(1.7))          # leak = sigmoid(1.7) ~ 0.85, learned
+            self.charge_gain = nn.Parameter(torch.tensor(0.5))         # how much the charge matters, learned
+        self.aux = torch.tensor(0.0)
+        self.stats = {}
+
+    def forward(self, x):
+        B, T, C = x.shape
+        logits = self.router(x)                                        # (B, T, G)
+        if self.sticky:
+            leak = torch.sigmoid(self.leak_logit)
+            D = torch.exp(self.dist[:T, :T] * torch.log(leak)) * self.past[:T, :T]   # (T, T) decay weights
+            charge = (1 - leak) * (D @ torch.softmax(logits, -1))      # (B, T, G) leaky average of past firing (0..1)
+            logits = logits + self.charge_gain * charge
+        probs = torch.softmax(logits, -1)
+        gate, idx = probs.max(-1)                                      # one group per word
+        # "Load balancing": a small extra lesson that stops every word piling onto one group.
+        frac = torch.stack([(idx == g).float().mean() for g in range(self.G)])
+        self.aux = self.G * (frac.detach() * probs.mean((0, 1))).sum()
+        with torch.no_grad():
+            self.stats = {"use": frac.cpu(), "switch": (idx[:, 1:] != idx[:, :-1]).float().mean().item()}
+        # Run each group only on its own words (this is where the work is saved).
+        xf, idxf, gf = x.reshape(-1, C), idx.reshape(-1), gate.reshape(-1, 1)
+        order = torch.argsort(idxf)
+        counts = torch.bincount(idxf, minlength=self.G).tolist()
+        xs = xf.index_select(0, order)
+        outs, s = [], 0
+        for g, n in enumerate(counts):
+            if n:
+                h = F.gelu(xs[s:s + n] @ self.w1[g] + self.b1[g])
+                outs.append(h @ self.w2[g] + self.b2[g])
+            s += n
+        ys = torch.cat(outs, 0)
+        y = torch.zeros_like(xf).index_copy(0, order, ys)
+        return (y * gf).view(B, T, C)
+
+
+class Block(nn.Module):
+    def __init__(self, cfg, spec):
+        super().__init__()
+        C = cfg.n_embd
+        self.ln1, self.attn, self.ln2 = nn.LayerNorm(C), CausalSelfAttention(cfg), nn.LayerNorm(C)
+        if spec.get("wake"):
+            self.mlp = WakeGroups(C, spec["wake"], spec.get("group_hidden", 2 * C), cfg.block_size, spec.get("sticky", False))
+        else:
+            self.mlp = MLP(cfg)
+
+    def forward(self, x):
+        x = x + self.attn(self.ln1(x))
+        return x + self.mlp(self.ln2(x))
+
+
+class ResearchGPT(nn.Module):
+    def __init__(self, cfg: GPTConfig, spec: dict):
+        super().__init__()
+        self.config, self.spec = cfg, dict(spec)
+        self.loop = spec.get("loop", 1)
+        self.token_emb = nn.Embedding(cfg.vocab_size, cfg.n_embd)
+        self.pos_emb = nn.Embedding(cfg.block_size, cfg.n_embd)
+        self.blocks = nn.ModuleList([Block(cfg, spec) for _ in range(cfg.n_layer)])
+        self.ln_f = nn.LayerNorm(cfg.n_embd)
+        self.head = nn.Linear(cfg.n_embd, cfg.vocab_size, bias=False)
+        for m in self.modules():
+            if isinstance(m, (nn.Linear, nn.Embedding)):
+                nn.init.normal_(m.weight, 0.0, 0.02)
+                if getattr(m, "bias", None) is not None:
+                    nn.init.zeros_(m.bias)
+        if spec.get("tie"):
+            self.head.weight = self.token_emb.weight   # one shared dictionary
+
+    def retie(self):
+        """Re-link the shared dictionary. Call after model.to(device): some graphics-card add-ons
+        copy each weight separately when moving, which would silently split the shared table in two."""
+        if self.spec.get("tie"):
+            self.head.weight = self.token_emb.weight
+        return self
+
+    def num_params(self):
+        return sum(p.numel() for p in self.parameters())  # shared weights are counted once
+
+    def active_params(self):
+        """Weights actually used for one word (wake-up groups only use one group each)."""
+        n = self.num_params()
+        for b in self.blocks:
+            if isinstance(b.mlp, WakeGroups):
+                per = b.mlp.w1[0].numel() + b.mlp.w2[0].numel() + b.mlp.b1[0].numel() + b.mlp.b2[0].numel()
+                n -= per * (b.mlp.G - 1)
+        return n
+
+    def forward(self, idx, targets=None):
+        B, T = idx.shape
+        x = self.token_emb(idx) + self.pos_emb(torch.arange(T, device=idx.device))
+        for _ in range(self.loop):
+            for b in self.blocks:
+                x = b(x)
+        logits = self.head(self.ln_f(x))
+        loss = None
+        if targets is not None:
+            loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1))
+        return logits, loss
+
+    def aux_loss(self):
+        a = [b.mlp.aux for b in self.blocks if isinstance(b.mlp, WakeGroups)]
+        return sum(a) / len(a) if a else None
+
+    def wake_stats(self):
+        st = [b.mlp.stats for b in self.blocks if isinstance(b.mlp, WakeGroups) and b.mlp.stats]
+        if not st:
+            return ""
+        sw = sum(s["switch"] for s in st) / len(st)
+        busiest = max(float(s["use"].max()) for s in st)
+        return f" | group switches {sw:.0%} of words, busiest group {busiest:.0%}"

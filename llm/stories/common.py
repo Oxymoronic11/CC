@@ -15,6 +15,39 @@ SIZES = {
     "small": dict(n_layer=4, n_head=4, n_embd=128, block_size=128, dropout=0.0),  # for quick tests
 }
 
+# The "do more with less" race. Each contestant = a size + a recipe (see research_model.py).
+VARIANTS = {
+    "base36": dict(size=dict(n_layer=8, n_head=8, n_embd=576), spec={},
+                   about="the brain you already trained: 36.8M weights, all used for every word"),
+    "small18": dict(size=dict(n_layer=8, n_head=8, n_embd=400), spec={"tie": True},
+                    about="half the weights + one shared dictionary: faster steps, so it reads ~2x more"),
+    "loop18": dict(size=dict(n_layer=4, n_head=8, n_embd=576), spec={"tie": True, "loop": 2},
+                   about="4 layers used twice + shared dictionary: half the weights, same thinking time"),
+    "wake": dict(size=dict(n_layer=8, n_head=8, n_embd=400), spec={"tie": True, "wake": 4, "group_hidden": 800},
+                 about="4 wake-up groups per layer, each word wakes 1: lots stored, little used per word"),
+    "sticky": dict(size=dict(n_layer=8, n_head=8, n_embd=400), spec={"tie": True, "wake": 4, "group_hidden": 800, "sticky": True},
+                   about="OUR IDEA: wake-up groups with a leaky charge, so groups stay awake for a topic"),
+    "tiny-wake": dict(size=dict(n_layer=2, n_head=4, n_embd=64), spec={"tie": True, "wake": 4, "group_hidden": 64},
+                      about="for testing the code only"),
+    "tiny-test": dict(size=dict(n_layer=2, n_head=4, n_embd=64), spec={"tie": True, "wake": 4, "group_hidden": 64, "sticky": True},
+                      about="for testing the code only"),
+}
+
+
+def build_model(vocab, size=None, variant=None, spec=None, cfg=None):
+    """Make a brain from a size name ("36m"), a race variant ("sticky") or a saved config."""
+    if cfg is None:
+        if variant:
+            v = VARIANTS[variant]
+            cfg = GPTConfig(vocab_size=vocab, block_size=256, dropout=0.0, **v["size"])
+            spec = v["spec"]
+        else:
+            cfg = GPTConfig(vocab_size=vocab, **SIZES[size or "36m"])
+    if spec:
+        from research_model import ResearchGPT
+        return ResearchGPT(cfg, spec)
+    return GPT(cfg)
+
 
 def pick_device(choice="auto"):
     """Return (device, name). Tries: NVIDIA/AMD-ROCm (cuda) -> DirectML (any Windows GPU) -> CPU."""
