@@ -18,6 +18,22 @@ import torch.nn.functional as F
 from model import CausalSelfAttention, MLP, GPTConfig  # noqa: F401  (same parts as every other brain)
 
 
+class Shuffle(torch.autograd.Function):
+    """Reorder rows: out = x[order]. The backward pass just un-reorders with the inverse order.
+    PyTorch's own backward for this uses a "scatter", which the AMD (DirectML) backend refuses
+    ("DirectML scatter doesn't allow partially modified dimensions"), so we only ever gather."""
+
+    @staticmethod
+    def forward(ctx, x, order, inverse):
+        ctx.save_for_backward(inverse)
+        return x.index_select(0, order)
+
+    @staticmethod
+    def backward(ctx, grad):
+        (inverse,) = ctx.saved_tensors
+        return grad.index_select(0, inverse), None, None
+
+
 class WakeGroups(nn.Module):
     """A layer of neurons split into groups ("experts"). Each word wakes exactly one group."""
 
@@ -49,7 +65,9 @@ class WakeGroups(nn.Module):
             charge = (1 - leak) * (D @ torch.softmax(logits, -1))      # (B, T, G) leaky average of past firing (0..1)
             logits = logits + self.charge_gain * charge
         probs = torch.softmax(logits, -1)
-        gate, idx = probs.max(-1)                                      # one group per word
+        idx = probs.argmax(-1)                                         # one group per word
+        pick = (idx.unsqueeze(-1) == torch.arange(self.G, device=x.device)).to(probs.dtype)
+        gate = (probs * pick).sum(-1)                                  # its wake-up strength (no scatter needed)
         # "Load balancing": a small extra lesson that stops every word piling onto one group.
         frac = torch.stack([(idx == g).float().mean() for g in range(self.G)])
         self.aux = self.G * (frac.detach() * probs.mean((0, 1))).sum()
@@ -58,8 +76,9 @@ class WakeGroups(nn.Module):
         # Run each group only on its own words (this is where the work is saved).
         xf, idxf, gf = x.reshape(-1, C), idx.reshape(-1), gate.reshape(-1, 1)
         order = torch.argsort(idxf)
-        counts = torch.bincount(idxf, minlength=self.G).tolist()
-        xs = xf.index_select(0, order)
+        inverse = torch.argsort(order)                                 # undoes the sort
+        counts = pick.reshape(-1, self.G).sum(0).long().tolist()       # words per group
+        xs = Shuffle.apply(xf, order, inverse)
         outs, s = [], 0
         for g, n in enumerate(counts):
             if n:
@@ -67,7 +86,7 @@ class WakeGroups(nn.Module):
                 outs.append(h @ self.w2[g] + self.b2[g])
             s += n
         ys = torch.cat(outs, 0)
-        y = torch.zeros_like(xf).index_copy(0, order, ys)
+        y = Shuffle.apply(ys, inverse, order)                          # back to the original word order
         return (y * gf).view(B, T, C)
 
 
