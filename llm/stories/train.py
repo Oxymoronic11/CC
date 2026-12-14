@@ -40,7 +40,7 @@ spec = getattr(model, "spec", {})
 if args.variant:
     print(f"Contestant '{args.variant}': {VARIANTS[args.variant]['about']}", flush=True)
 step, total, best, spent = 0, None, 1e9, 0.0
-ck = torch.load(CK, map_location="cpu") if args.resume and os.path.exists(CK) else None
+ck = torch.load(CK, map_location="cpu", weights_only=False) if args.resume and os.path.exists(CK) else None
 if ck:
     model.load_state_dict(ck["model"])
 # Move the model to the graphics card BEFORE making the optimizer. Some add-ons (DirectML) make
@@ -54,7 +54,8 @@ opt = SimpleAdamW(model.parameters(), lr=args.lr, weight_decay=0.1, betas=(0.9, 
 if ck:
     opt.load_state_dict(ck["opt"])  # moves its memory onto the same device as the weights
     step, total, best, spent = ck["step"], ck["total"], ck["best"], ck["spent"]
-    print(f"Resuming at step {step:,} of {total:,}", flush=True)
+    plan_text = f"{total:,}" if total else "? (still planning)"   # a very early save has no plan yet
+    print(f"Resuming at step {step:,} of {plan_text}", flush=True)
 
 active = model.active_params() if hasattr(model, "active_params") else model.num_params()
 print(f"Model: {model.num_params() / 1e6:.1f}M weights ({active / 1e6:.1f}M used per word) | stories: {len(train) / 1e6:,.0f}M word pieces "
