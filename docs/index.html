@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tiny Shakespeare machine</title>
+<meta name="claude:search" content="An interactive lesson on how a language model works: a tiny homemade GPT-style model runs in the browser and writes Shakespeare-style scripts one character at a time. A live diagram lights up every node, explains each stage in plain language, and lets you tap any node to inspect it. Includes a brain switcher to compare untrained, trained and spiking-neuron models, a training loss chart and a glossary. Styled like a theatre playbill.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&family=IM+Fell+English+SC&family=Work+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a friendly, patient teacher at the theatre: playful surface, exact about the mechanism.
+   IDEA: a playbill plus a printed folio page the model types onto, and a programme that explains the backstage machinery.
+   PICTURE: the folio page filling with text; below, every node of the network lit live, stage by stage, with notes beside each.
+   COLOUR and TYPE: crimson curtain band, white paper, deep ink, teal for activity; IM Fell English for the play, Work Sans for teaching text.
+   LAYOUT: band title, playground (page + odds column), then numbered stages (notes left, nodes right), training chart, glossary. Stacks under 900px. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#15100f);--ink:light-dark(#1c1416,#efe7e4);--mute:light-dark(#6b5a5d,#ab9b9e);
+  --red:#8f1428;--red2:light-dark(#6d0d1d,#4a0a14);--teal:light-dark(#17706b,#4fc1b8);--hl:light-dark(#b0182f,#ff8a9b);
+  --paper:light-dark(#ffffff,#1d1716);--line:light-dark(#e6dcdc,#3a2e2d);--field:light-dark(#faf6f6,#241c1b);--tint:light-dark(#fbf3f4,#1b1514)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Work Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header{background:linear-gradient(180deg,var(--red),var(--red2));color:#fff6f2;position:relative;overflow:hidden}
+header::after{content:"";position:absolute;inset:0;background:repeating-linear-gradient(90deg,rgba(0,0,0,.18) 0 2px,transparent 2px 46px,rgba(255,255,255,.05) 46px 48px,transparent 48px 92px);pointer-events:none}
+header .wrap{position:relative;z-index:1}
+h1{font:400 clamp(34px,5vw,52px)/1.05 "IM Fell English SC",Georgia,serif;margin:0 0 10px;text-wrap:balance}
+h2{font:400 clamp(28px,3.4vw,40px)/1.05 "IM Fell English SC",serif;margin:0 0 8px;text-wrap:balance}
+h3{font:400 22px/1.15 "IM Fell English SC",serif;margin:0 0 6px}
+header p{margin:0;max-width:64ch;opacity:.92}
+.toc{display:flex;flex-wrap:wrap;gap:8px 20px;margin-top:16px}
+.toc a{color:#fff6f2;font-size:15px}
+.lead{margin:0 0 18px;max-width:70ch}
+main .wrap{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:clamp(20px,3vw,40px)}
+.label{font-size:14px;font-weight:600;color:var(--mute);margin:0 0 6px;display:block}
+textarea{font:16px/1.4 "IM Fell English",Georgia,serif;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:8px;padding:10px 12px;width:100%;resize:vertical;min-height:72px}
+textarea:focus-visible,input:focus-visible,button:focus-visible,canvas:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+button{font:600 16px "Work Sans",sans-serif;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--line);background:var(--field);color:var(--ink);cursor:pointer}
+button.go{background:var(--red);border-color:var(--red);color:#fff}
+button:disabled{opacity:.5;cursor:default}
+.chip{min-height:36px;padding:0 12px;font:400 15px "IM Fell English",serif}
+.page{background:var(--paper);border:1px solid var(--line);border-radius:4px;box-shadow:0 1px 0 var(--line),0 18px 40px -24px rgba(60,10,20,.45);padding:clamp(18px,3vw,36px);min-height:420px;max-height:70vh;overflow:auto}
+.page pre{margin:0;white-space:pre-wrap;word-break:break-word;font:19px/1.5 "IM Fell English",Georgia,serif}
+.page .prompt{color:var(--hl)}
+.caret{display:inline-block;width:.5ch;height:1.05em;vertical-align:-.15em;background:var(--teal);animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+@media(prefers-reduced-motion:reduce){.caret{animation:none}}
+.empty{color:var(--mute);font-style:italic}
+aside h3{font-size:26px}
+.sub{color:var(--mute);font-size:14px;margin:0 0 12px}
+.odds{display:grid;gap:6px;margin-bottom:24px;min-height:290px}
+.bar{display:grid;grid-template-columns:3.6em minmax(0,1fr) 3.4em;align-items:center;gap:8px;font-size:14px}
+.bar .ch{font:20px "IM Fell English",serif;text-align:center;background:var(--field);border:1px solid var(--line);border-radius:6px;line-height:1.5}
+.bar .ch.sp{font:12px "Work Sans",sans-serif;line-height:30px;color:var(--mute)}
+.bar .track{display:block;height:22px;background:var(--field);border-radius:4px;overflow:hidden}
+.bar .fill{display:block;height:100%;background:var(--teal);border-radius:4px}
+.bar.pick .fill{background:var(--red)}.bar.pick .ch{border-color:var(--red)}
+.bar .pct{text-align:right;font-variant-numeric:tabular-nums;color:var(--mute)}
+.set{display:grid;gap:16px}
+.set label,.set .grp{display:grid;gap:4px;font-size:14px;font-weight:600;color:var(--mute)}
+.set output{font-weight:400;color:var(--ink)}
+input[type=range]{width:100%;accent-color:var(--red);height:32px}
+.hint{font-size:13px;color:var(--mute);font-weight:400;line-height:1.45}
+.seg{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:4px;background:var(--field);border:1px solid var(--line);border-radius:10px;padding:4px}
+.seg button{border:0;background:transparent;min-height:44px;padding:0 6px;font-size:14px;line-height:1.15}
+.seg button[aria-pressed=true]{background:var(--red);color:#fff}
+.status{font-size:14px;color:var(--mute);min-height:1.5em}
+.meter{height:6px;background:var(--field);border-radius:3px;overflow:hidden;margin:6px 0 14px}
+.meter i{display:block;height:100%;width:0;background:var(--red)}
+.fair{margin-top:18px}.fair table{border-collapse:collapse;width:100%;font-size:15px}.fair th,.fair td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line)}.fair td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.cmp{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(16px,3vw,32px);margin-top:14px}
+.cmp .page{min-height:260px;max-height:none}
+.cmp h3{margin-bottom:2px}
+@media(max-width:900px){.cmp{grid-template-columns:minmax(0,1fr)}}
+section.band{border-top:1px solid var(--line)}
+.now{background:var(--tint);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin:0 0 22px;font-size:15px}
+.now b{color:var(--hl)}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;color:var(--mute);margin:0 0 20px}
+.key i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin-right:6px}
+.spk{font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:12px 14px;overflow-x:auto;margin:0 0 14px}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:12px 32px;padding:22px 0;border-top:1px dashed var(--line)}
+.stage .n{font:600 13px "Work Sans",sans-serif;color:var(--hl);margin:0 0 2px}
+.stage p{margin:0 0 8px;font-size:15px}
+.stage .live{font-size:15px;background:var(--tint);border-left:3px solid var(--teal);padding:8px 12px;border-radius:0 8px 8px 0}
+.stage .live:empty{display:none}
+.viz canvas{display:block;width:100%;touch-action:manipulation;cursor:crosshair}
+.viz .sublab{font-size:13px;color:var(--mute);margin:0 0 6px}
+.viz .sublab+canvas{margin-bottom:12px}
+.info{font-size:14px;color:var(--mute);min-height:2.9em;margin-top:6px}
+.info b{color:var(--ink)}
+.fig{position:relative;min-height:320px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+.learn{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:clamp(20px,3vw,40px);align-items:start}
+.learn p{margin:0 0 12px}
+dl.gloss{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:18px 36px;margin:0}
+dl.gloss div{border-top:2px solid var(--red);padding-top:8px}
+dl.gloss dt{font:400 20px/1.2 "IM Fell English SC",serif;margin-bottom:4px}
+dl.gloss dd{margin:0;font-size:15px}
+.about{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:24px 40px}
+.about p{margin:0 0 10px;max-width:62ch}
+.stats{display:flex;flex-wrap:wrap;gap:8px 28px;margin-top:10px}
+.stats b{display:block;font:400 28px/1.1 "IM Fell English",serif}
+.stats span{font-size:13px;color:var(--mute);white-space:nowrap}
+pre.cmd{background:var(--field);border:1px solid var(--line);border-radius:8px;padding:12px 14px;font-size:14px;overflow-x:auto;margin:8px 0 0}
+a{color:var(--teal)}
+code{overflow-wrap:anywhere}
+html{scroll-padding-top:20px}
+@media(max-width:900px){main .wrap,.stage,.learn{grid-template-columns:minmax(0,1fr)}.odds{min-height:0}}
+@media(max-width:600px){.page{min-height:280px}.page pre{font-size:17px}}
+</style>
+</head>
+<body>
+<header class="band"><div class="wrap">
+  <h1>Your tiny Shakespeare machine</h1>
+  <p>A small language model, built from scratch and trained on Shakespeare, running right here in your browser. Make it write, then look inside to see exactly how it decides every letter.</p>
+  <nav class="toc"><a href="#play">Make it write</a><a href="#compare">Tiny vs big</a><a href="#inside">Inside the model</a><a href="#learned">How it learned</a><a href="#words">Glossary</a><a href="#own">Build your own</a><a href="https://claude.ai/artifact/4GiiJqiAoQcrUtfDr2XniB">See the whole network ↗</a><a href="https://claude.ai/artifact/NiJPtkHdiFhgHtbwiteYza">Meet the neurons ↗</a><a href="https://claude.ai/artifact/GwsaZNawawMXnvH76MUoRK">Train it live ↗</a><a href="#spiking">Spiking brain</a></nav>
+</div></header>
+
+<main class="band" id="play"><div class="wrap">
+  <section>
+    <label class="label" for="prompt">Start of the scene</label>
+    <textarea id="prompt" rows="2">ROMEO:
+</textarea>
+    <div class="row" id="chips"></div>
+    <div class="row">
+      <button class="go" id="go" disabled>Write</button>
+      <button id="one" disabled title="Write a single letter so you can study the diagram">One letter</button>
+      <button id="stop" disabled>Stop</button>
+      <button id="copy" disabled>Copy text</button>
+    </div>
+    <div class="status" id="status">Loading the model…</div>
+    <div class="meter" id="meter"><i></i></div>
+    <div class="page" id="page"><pre id="out"><span class="empty">The page is blank. Press Write.</span></pre></div>
+  </section>
+
+  <aside>
+    <h3>What it's thinking</h3>
+    <p class="sub" id="thinksub">Its top guesses for the next letter. Red is the one the dice picked, which isn't always the favourite.</p>
+    <div class="odds" id="odds"></div>
+    <div class="set">
+      <div class="grp">Brain
+        <div class="seg" id="brain" role="group" aria-label="Which trained brain to use">
+          <button data-b="0" aria-pressed="false">Untrained</button>
+          <button data-b="1" aria-pressed="false">1,500 steps</button>
+          <button data-b="2" aria-pressed="true">4,500 steps</button>
+          <button data-b="3" aria-pressed="false">Big: letters</button>
+          <button data-b="4" aria-pressed="false">Big: word pieces</button>
+          <button data-b="5" aria-pressed="false">Spiking</button>
+        </div>
+        <span class="hint" id="brainhint"></span>
+      </div>
+      <label>Creativity (temperature) <output id="tv">0.8</output>
+        <input type="range" id="temp" min="0.2" max="1.6" step="0.1" value="0.8">
+        <span class="hint">Divides the scores before they become chances. Low makes the favourite even more likely (safe, repetitive). High flattens the odds (wild, made-up words). Watch the bars change.</span></label>
+      <label>Length (letters) <output id="lv">600</output>
+        <input type="range" id="len" min="100" max="2000" step="100" value="600"></label>
+      <label>Typing speed <output id="sv">Fast</output>
+        <input type="range" id="speed" min="1" max="4" step="1" value="3"></label>
+    </div>
+  </aside>
+</div></main>
+
+<section class="band" id="compare"><div class="wrap">
+  <h2>Tiny vs big, letters vs word pieces</h2>
+  <p class="lead">The same opening, continued by three brains with the same design and code. The tiny one read only Shakespeare. The two big ones read 40 classic books plus Shakespeare: one reads a letter at a time, the other reads word pieces (tokens), like ChatGPT does. Each press gives new takes.</p>
+  <div class="row"><input id="cprompt" type="text" value="It was a dark and stormy night" aria-label="Opening for both brains" style="font:16px 'IM Fell English',serif;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:8px;height:44px;padding:0 12px;flex:1;min-width:200px">
+    <button class="go" id="cgo">Write all three</button><span class="status" id="cstatus"></span></div>
+  <div class="cmp">
+    <div><h3>Tiny brain</h3><p class="sub" id="cinfo0">826K weights · letters · Shakespeare only</p><div class="page"><pre id="cout0"><span class="empty">Press Write all three.</span></pre></div></div>
+    <div><h3>Big brain, letters</h3><p class="sub" id="cinfo1">10M weights · letters · 40 classics plus Shakespeare</p><div class="page"><pre id="cout1"><span class="empty">Press Write all three.</span></pre></div></div>
+    <div><h3>Big brain, word pieces</h3><p class="sub" id="cinfo2">12.5M weights · tokens · same books</p><div class="page"><pre id="cout2"><span class="empty">Press Write all three.</span></pre></div></div>
+  </div>
+  <div class="fair" id="fair"></div>
+</div></section>
+
+<section class="band" id="spiking"><div class="wrap">
+  <h2>The spiking brain</h2>
+  <div class="learn">
+    <div>
+      <p class="lead">Real brain cells don't pass smooth numbers around. They fill up with charge and, once it crosses a line, fire one sharp pulse (a <b>spike</b>) and reset. This is the tiny brain rebuilt that way: each of its 2,048 thinking neurons runs this loop on every letter.</p>
+      <pre class="spk">voltage = voltage * leak + input_current
+if voltage &gt;= threshold:
+    SPIKE!  (output 1)
+    voltage = 0.0
+else:
+    no spike  (output 0)</pre>
+      <p>Press the <b>Spiking</b> brain button above to make it write here and see its neurons flash in the diagram below. The <a href="https://claude.ai/artifact/5KvXiN2rNTrn7KgyMfXfrQ">full spiking page</a> has a live neuron you can play with, a grid of all 2,048 neurons charging and firing, and a side-by-side writing test.</p>
+      <div class="row"><button class="go" id="spkgo">Try the spiking brain</button><a href="https://claude.ai/artifact/5KvXiN2rNTrn7KgyMfXfrQ">Open the spiking page ↗</a></div>
+    </div>
+    <div>
+      <div class="fair" style="margin-top:0"><div class="scroll"><table><thead><tr><th>Same size, same lessons</th><th>Test loss</th><th>Bits per letter</th><th>Neurons active per letter</th></tr></thead>
+      <tbody><tr><td>Normal brain</td><td class="n">1.40</td><td class="n">2.02</td><td class="n">all</td></tr><tr><td>Spiking brain</td><td class="n">1.57</td><td class="n">2.27</td><td class="n">about 7%</td></tr></tbody></table></div></div>
+      <p class="hint">Both have 826K weights and trained for 4,500 steps on the same Shakespeare, then were tested on text they never saw (lower is better). The normal brain writes better. The spiking one uses only about 1 in 14 of its thinking neurons per letter, and silent neurons cost nothing, which is why spiking chips can save energy. It learned faster for the first 750 steps, then fell behind. Only the thinking neurons spike; attention is the normal kind.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="inside"><div class="wrap">
+  <h2>Inside the model, live</h2>
+  <p class="lead">Every square below is one node of the network, lit up for the letter it just read. Information flows from stage 1 to stage <span id="nstages">7</span>. Press <b>One letter</b> to move one step at a time, and tap or hover over any square to see what it is. To see how all these nodes are wired together, open the <a href="https://claude.ai/artifact/4GiiJqiAoQcrUtfDr2XniB">full network map</a>.</p>
+  <div class="now" id="now">Press Write or One letter to bring the diagram to life.</div>
+  <div class="key"><span><i style="background:var(--teal)"></i>positive or strong</span><span><i style="background:var(--red)"></i>negative, or the top guess</span><span><i style="background:var(--field);border:1px solid var(--line)"></i>near zero, quiet</span></div>
+  <div id="stages"></div>
+</div></section>
+
+<section class="band" id="learned"><div class="wrap">
+  <h2>How it learned</h2>
+  <div class="learn">
+    <div>
+      <div class="fig" id="lossfig"><svg id="loss" role="img" aria-label="Training loss chart: loss falls from 4.24 to about 1.55 over 5,000 steps"></svg></div>
+      <p class="hint">Measured while training this exact model on a laptop-class CPU (about 23 minutes). Dots mark the three brains you can switch between.</p>
+    </div>
+    <div>
+      <p>Training is the same guessing game you watched above, played millions of times. The model reads a chunk of Shakespeare, guesses each next letter, and is told the right answer. Then a bit of calculus (backpropagation) works out how to nudge each of its 826,000 numbers so the right answer would have been a little more likely.</p>
+      <p>The <b>loss</b> measures how surprised it was by the real next letter. A brain that knows nothing spreads its bets evenly over 65 letters, which gives a loss of about 4.17. That's where the untrained brain starts.</p>
+      <p>The two lines tell different stories. <b>Practice text</b> is what it trains on. <b>Unseen text</b> is 10% of Shakespeare held back as a fair test. When the lines start to drift apart, the model is beginning to memorise rather than learn. That's why training stopped around here.</p>
+      <p><b>Watch it happen:</b> on the <a href="https://claude.ai/artifact/GwsaZNawawMXnvH76MUoRK">Train it live</a> page you can train a fresh brain yourself, on Shakespeare or your own text.</p>
+      <p><b>Try it:</b> switch the Brain to Untrained and press Write. You'll get pure noise. Then try 1,500 steps, then 4,500, to see learning happen.</p>
+    </div>
+  </div>
+</div></section>
+
+<section class="band" id="words"><div class="wrap">
+  <h2>Glossary</h2>
+  <dl class="gloss" id="gloss"></dl>
+</div></section>
+
+<section class="band" id="own"><div class="wrap about">
+  <div>
+    <h3>Why it's not ChatGPT</h3>
+    <p>It uses the same design as ChatGPT, called a Transformer, but it is tiny and it learned nothing but these plays. It doesn't know facts or follow instructions, so it happily invents words and characters. Big commercial models are roughly a hundred thousand times larger and trained on a large slice of the internet. They also get extra training on example conversations and on human feedback so that they answer questions instead of just continuing text.</p>
+    <div class="stats" id="stats"></div>
+  </div>
+  <div>
+    <h3>Build your own</h3>
+    <p>All the code is in the <code>llm/</code> folder of your repo, about 300 commented lines of Python. Train it on any text you like, such as song lyrics, a favourite book, or your own writing:</p>
+    <pre class="cmd">cd llm
+pip install -r requirements.txt
+python train.py --data my_text.txt
+python chat.py</pre>
+    <p class="hint">Start reading with <code>model.py</code>: each part on this page has a matching, commented class there.</p>
+  </div>
+</div></section>
+
+<script src="engine.js"></script>
+<script>
+{
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const tileCh = ch => ch === "\n" ? "↵" : ch === " " ? "·" : ch;
+  const nameCh = ch => ch === "\n" ? "a new line" : ch === " " ? "a space" : `“${ch}”`;
+  const pct = p => p >= 0.995 ? "99%+" : p < 0.005 ? "under 1%" : Math.round(p * 100) + "%";
+
+  // ---- glossary -------------------------------------------------------------
+  const GLOSS = [
+    ["Language model", "A program that predicts what text comes next. Write with it by predicting, picking, and repeating."],
+    ["Token", "One unit of text the model reads. Here a token is one character, so there are 65 of them. Big models use word pieces and have 50,000 or more."],
+    ["Parameter (weight)", "One adjustable number inside the model. This one has about 826,000. Training is nothing more than tuning them."],
+    ["Embedding", "A list of numbers (128 here) that stands for a token. Similar letters end up with similar lists after training."],
+    ["Attention", "The step where each position looks back at earlier letters and decides which ones matter right now. It can never look ahead."],
+    ["Head", "One independent attention pattern. Each layer has 4, so it can follow 4 different clues at once, like the last letter or the start of the word."],
+    ["Neuron", "A tiny unit that adds up its inputs and fires if the total is high enough. Each layer has 512 of them in its MLP."],
+    ["MLP", "Multi-layer perceptron: the little neural network in each layer that 'thinks about' what attention gathered."],
+    ["Layer (Transformer block)", "One round of attention followed by an MLP. This model stacks 4. Each layer adds its findings on top of the last one's."],
+    ["Logits and softmax", "Logits are the raw scores for every possible next token. Softmax turns them into chances that add up to 100%."],
+    ["Temperature", "A dial applied before softmax. Below 1 sharpens the odds, above 1 flattens them."],
+    ["Sampling", "Rolling weighted dice to pick the next token. That's why pressing Write twice gives different text."],
+    ["Context window", "How far back the model can see: 128 letters here, and hundreds of thousands of tokens in big models."],
+    ["Loss", "How surprised the model was by the true next token. Training pushes it down."],
+    ["Training step", "Show the model a batch of text, measure the loss, and nudge every parameter a little. This brain took 4,500 of them."],
+    ["Overfitting", "Memorising the practice text instead of learning patterns. You spot it when loss on unseen text stops improving."],
+  ];
+  $("gloss").innerHTML = GLOSS.map(([t, d]) => `<div><dt>${esc(t)}</dt><dd>${esc(d)}</dd></div>`).join("");
+
+  // ---- brains -----------------------------------------------------------------
+  const BRAINS = [
+    { file: "weights-0.json", hint: "Random numbers, never trained. Its guesses are close to even odds for every letter." },
+    { file: "weights-1500.json", hint: "About 7 minutes of training. It knows names and line breaks but spells badly." },
+    { file: "weights.json", hint: "About 21 minutes of training on Shakespeare. Its best guesses, though still tiny." },
+    { file: "weights-big.json", mb: 13.5, hint: "12 times bigger (10 million weights), reading one letter at a time, trained on 40 classic books plus all of Shakespeare. A 13 MB download." },
+    { file: "weights-tok.json", mb: 17, hint: "The same big design, but it reads word pieces (tokens) instead of letters: 4,096 pieces such as \" night\" or \"OM\". A 17 MB download." },
+    { file: "spiking.json", hint: "The tiny brain rebuilt with spiking neurons: each thinking neuron charges up letter by letter and fires a 0-or-1 spike when it crosses its threshold, like a real brain cell. Only about 7% fire per letter. Watch the neuron squares in the diagram below." },
+  ];
+  const cache = {};
+  let model = null, brainIx = 2, running = false, text = "", promptText = "", logits = null, session = null;
+
+  async function loadBrain(ix) {
+    if (cache[ix]) return cache[ix];
+    const res = await fetch(BRAINS[ix].file);
+    if (!res.ok) throw new Error(res.status);
+    const reader = res.body.getReader(), parts = []; let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read(); if (done) break;
+      parts.push(value); got += value.length;
+      const mb = BRAINS[ix].mb || 2.2;
+      $("status").textContent = `Loading the brain… ${(got / 1e6).toFixed(1)} of ${mb} MB`;
+      $("meter").firstElementChild.style.width = Math.min(100, got / (mb * 1e4)) + "%";
+    }
+    const data = JSON.parse(await new Blob(parts).text());
+    $("meter").firstElementChild.style.width = "0";
+    return (cache[ix] = { model: new TinyGPT(data), info: data.info || {}, config: data.config, tensors: data.tensors });
+  }
+  async function useBrain(ix, autoWrite) {
+    if (comparing) return;
+    running = false;
+    for (const b of document.querySelectorAll("#brain button")) b.setAttribute("aria-pressed", String(+b.dataset.b === ix));
+    $("brainhint").textContent = BRAINS[ix].hint;
+    $("thinksub").textContent = `Its top guesses for the next ${ix === 4 ? "word piece" : "letter"}. Red is the one the dice picked, which isn't always the favourite.`;
+    $("go").disabled = $("one").disabled = true;
+    try {
+      const b = await loadBrain(ix);
+      brainIx = ix; model = b.model; logits = null; session = null; buildStages(b.config);
+      stats(b);
+      $("go").disabled = $("one").disabled = false; $("stop").disabled = true;
+      $("status").textContent = "Ready. Press Write.";
+      if (autoWrite) write();
+    } catch (e) { $("status").textContent = "That brain didn't load. Try reloading the page."; }
+  }
+  $("spkgo").addEventListener("click", () => { useBrain(5, true); $("play").scrollIntoView({ behavior: "smooth" }); });
+  $("brain").addEventListener("click", e => { const b = e.target.closest("button"); if (b) useBrain(+b.dataset.b, true); });
+
+  function stats(b) {
+    const c = b.config;
+    const params = Object.values(b.tensors).reduce((s, t) => s + t.shape.reduce((a, x) => a * x, 1), 0);
+    $("stats").innerHTML = [
+      [(params / 1e3).toFixed(0) + "K", "parameters"], [c.n_layer, "layers"], [c.block_size, "letters of memory"],
+      [(b.info.steps || 0).toLocaleString(), "training steps"], [(b.info.val || 0).toFixed(2), "loss on unseen text"],
+    ].map(([x, s]) => `<div><b>${esc(x)}</b><span>${esc(s)}</span></div>`).join("");
+  }
+
+  // ---- playground ---------------------------------------------------------------
+  const presets = ["ROMEO:\n", "JULIET:\n", "KING RICHARD III:\n", "First Citizen:\n", "To be, or not", "O, my love", "It was a dark and stormy night", "Sherlock Holmes", "The ship"];
+  $("chips").innerHTML = presets.map((p, i) => `<button class="chip" data-i="${i}">${esc(p.trim())}</button>`).join("");
+  $("chips").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { $("prompt").value = presets[b.dataset.i]; $("prompt").focus(); } });
+  const speeds = ["", "Slow", "Medium", "Fast", "Instant"];
+  for (const [id, o, f] of [["temp", "tv", v => v], ["len", "lv", v => v], ["speed", "sv", v => speeds[v]]])
+    $(id).addEventListener("input", () => { $(o).textContent = f($(id).value); if (id === "temp" && !running) drawAll(); });
+
+  function render(done) {
+    $("out").innerHTML = `<span class="prompt">${esc(promptText)}</span>${esc(text)}${done ? "" : '<span class="caret"></span>'}`;
+    if (!done || running) $("page").scrollTop = $("page").scrollHeight;
+  }
+  function drawOdds(pr, pick) {
+    $("odds").innerHTML = pr.slice(0, 8).map(e => {
+      const ch = model.chars[e.id], sp = ch === "\n" || ch === " ";
+      return `<div class="bar${e.id === pick ? " pick" : ""}"><span class="ch${sp ? " sp" : ""}">${esc(sp ? (ch === " " ? "space" : "new line") : ch)}</span><span class="track"><span class="fill" style="width:${(e.p * 100).toFixed(1)}%"></span></span><span class="pct">${(e.p * 100).toFixed(0)}%</span></div>`;
+    }).join("");
+  }
+  function start() {
+    model.reset();
+    promptText = $("prompt").value || "\n";
+    let ids = model.encode(promptText); if (!ids.length) ids = model.encode("\n");
+    text = ""; session = promptText + "|" + brainIx; lastPick = null;
+    for (const id of ids) logits = model.step(id);
+  }
+  let lastPick = null;
+  function advance() {
+    const pr = model.probs(logits, +$("temp").value, 40), id = model.sample(pr);
+    lastPick = { pr, id };
+    text += model.chars[id]; logits = model.step(id);
+    return [pr, id];
+  }
+  let comparing = false;
+  function write() {
+    if (!model || running || comparing) return;
+    start(); running = true;
+    $("go").disabled = $("one").disabled = true; $("stop").disabled = false; $("copy").disabled = true;
+    $("status").textContent = "Writing…";
+    const total = +$("len").value, perFrame = [0, 1, 2, 4, 40][+$("speed").value];
+    let n = 0;
+    const tick = () => {
+      if (!running) return finish("Stopped.");
+      let r;
+      for (let k = 0; k < perFrame && n < total; k++, n++) r = advance();
+      drawOdds(...r); render(false); drawAll();
+      $("meter").firstElementChild.style.width = (n / total * 100) + "%";
+      if (n >= total) return finish("Done. Press Write again for a different take, or One letter to keep going step by step.");
+      setTimeout(tick, $("speed").value === "1" ? 150 : 16);
+    };
+    tick();
+  }
+  function one() {
+    if (!model || running || comparing) return;
+    if (session !== $("prompt").value + "|" + brainIx || !logits) start();
+    drawOdds(...advance()); render(true); drawAll();
+    $("copy").disabled = false;
+    $("status").textContent = "One letter written. The diagram below shows how. Press again for the next.";
+  }
+  function finish(msg) {
+    running = false; render(true);
+    $("go").disabled = $("one").disabled = false; $("stop").disabled = true; $("copy").disabled = false;
+    $("meter").firstElementChild.style.width = "0";
+    $("status").textContent = msg;
+  }
+  $("go").addEventListener("click", write);
+  $("one").addEventListener("click", one);
+  $("stop").addEventListener("click", () => { running = false; });
+  $("prompt").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) write(); });
+  $("copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(promptText + text); $("status").textContent = "Copied."; }
+    catch { $("status").textContent = "Couldn't copy here. Select the text and copy it instead."; }
+  });
+
+  // ---- side-by-side comparison ------------------------------------------------------
+  function fairTable(bs) {
+    const names = ["Tiny brain", "Big brain, letters", "Big brain, word pieces"];
+    const rows = bs.map((b, i) => {
+      const cpt = b.info.chars_per_token || 1, v = b.info.val || 0, perLetter = v / cpt;
+      const params = Object.values(b.tensors).reduce((s, t) => s + t.shape.reduce((a, x) => a * x, 1), 0);
+      return `<tr><td>${names[i]}</td><td class="n">${(params / 1e6).toFixed(params < 1e6 ? 2 : 1)}M</td><td class="n">${b.config.vocab_size.toLocaleString()}</td><td class="n">${cpt > 1 ? `${b.config.block_size} pieces ≈ ${Math.round(b.config.block_size * cpt)}` : b.config.block_size} letters</td><td class="n">${v.toFixed(2)} per ${cpt > 1 ? "piece" : "letter"}</td><td class="n"><b>${(perLetter / Math.LN2).toFixed(2)}</b></td></tr>`;
+    }).join("");
+    $("fair").innerHTML = `<div class="scroll"><table><thead><tr><th>Brain</th><th>Weights</th><th>Vocabulary</th><th>Memory</th><th>Test loss</th><th>Bits per letter</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="hint">A word piece covers about 3.45 letters, so a loss per piece isn't directly comparable with a loss per letter. <b>Bits per letter</b> puts them on the same scale: how many yes/no questions, on average, the model would need to pin down each next letter. Lower is better. The tiny brain was tested on Shakespeare and the big ones on the 40-book library, so compare the two big brains most closely. One honest caveat: both big brains trained for about the same time, but in that time the word-piece brain read about 85 million letters against 33 million, because each of its steps covers 3.45 times more text. That's a big part of why word pieces win, and it's the same reason real chatbots use them.</p>`;
+  }
+  $("cgo").addEventListener("click", async () => {
+    if (running) { $("cstatus").textContent = "Stop the writing above first."; return; }
+    if (comparing) return;
+    comparing = true; logits = null; session = null;
+    $("cgo").disabled = $("go").disabled = $("one").disabled = true;
+    try {
+      const bs = [await loadBrain(2), await loadBrain(3), await loadBrain(4)];
+      $("status").textContent = "Ready. Press Write.";
+      const p = $("cprompt").value || "\n", temp = +$("temp").value, len = 400;
+      const runs = bs.map(x => x.model).map(m => { m.reset(); let ids = m.encode(p); if (!ids.length) ids = m.encode("\n"); let lg; for (const id of ids) lg = m.step(id); return { m, lg, t: "" }; });
+      fairTable(bs);
+      $("cstatus").textContent = "Writing…";
+      while (runs.some(r => r.t.length < len)) {
+        runs.forEach((r, i) => { if (r.t.length >= len) return; for (let k = 0; k < 8; k++) { const id = r.m.sample(r.m.probs(r.lg, temp, 40)); r.t += r.m.chars[id]; r.lg = r.m.step(id); }
+          $("cout" + i).innerHTML = `<span class="prompt">${esc(p)}</span>${esc(r.t)}`; });
+        await new Promise(res => setTimeout(res, 0));
+      }
+      $("cstatus").textContent = "";
+    } catch (e) { $("cstatus").textContent = "A brain didn't load. Try again."; }
+    comparing = false; logits = null; session = null;
+    $("cgo").disabled = $("go").disabled = $("one").disabled = false;
+  });
+
+  // ---- the stages of the diagram ---------------------------------------------------
+  const L_TEXT = (c, i, L) => i === 0
+    ? `<p>Each layer does two jobs. First <b>attention</b>: ${c.n_head} heads (rows) each look back over the letters so far and decide how much each one matters. Darker teal means more attention. Different heads learn to follow different clues, such as the previous letter, the start of the current word, or the last line break.</p><p>Then the layer's <b>${4 * c.n_embd} neurons</b> process what attention gathered. Each square is a neuron: bright teal ones fired for this letter, pale ones stayed quiet. The result is added on top of the ${c.n_embd} numbers from the stage before.</p>`
+    : i === L - 1 ? "<p>The last layer. Its job is mostly to prepare the numbers for the final guess. Look for a few neurons that fire very strongly: they often matter most for the prediction.</p>"
+    : i === 1 ? "<p>The same design as layer 1, but it starts from layer 1's output, so it can combine simple clues into bigger ones. Compare its heads with layer 1's: they often spread their attention more widely.</p>"
+    : i === 2 ? `<p>Deeper still. By now the ${c.n_embd} numbers carry a mix of 'which letter is this', 'what word am I in' and 'what usually comes next'. Nobody programmed those ideas. They emerged from training. The <a href='https://claude.ai/artifact/NiJPtkHdiFhgHtbwiteYza'>neuron explorer</a> shows what each neuron ended up detecting.</p>`
+    : `<p>Layer ${i + 1} of ${L}. Each extra layer gets another chance to combine what the earlier ones found, which is one reason bigger models can track longer and subtler patterns.</p>`;
+  let STAGES = [], stagesKey = "";
+  function buildStages(c) {
+    const key = [c.n_layer, c.n_head, c.n_embd, c.vocab_size].join(",");
+    if (key === stagesKey) return; stagesKey = key;
+    STAGES = [
+      ...(c.vocab_size > 256 ? [
+      { id: "tok", title: "Read the word pieces as numbers", text: `<p>This brain doesn't read letter by letter. Text is first chopped into <b>word pieces</b> (tokens) from a list of ${c.vocab_size.toLocaleString()}: common words like " the" or " night" are one piece, rarer words are built from several. Each piece has an ID number. These are the most recent pieces the model can see, with their IDs. The highlighted one is the piece it is reading right now.</p><p>The list was learned before training by repeatedly gluing together the pair of pieces that appeared most often in the books (byte-pair encoding, the same idea ChatGPT uses).</p>` },
+      { id: "emb", title: `Turn the piece into ${c.n_embd} numbers`, text: `<p>The ID is looked up in a table to get ${c.n_embd} numbers that describe the piece (its <b>embedding</b>). Another ${c.n_embd} numbers that describe its <b>position</b> are added on top. Teal squares are positive, red are negative.</p><p>Pieces that are used alike, such as " he" and " she", end up with similar lists.</p>` }] : [
+      { id: "tok", title: "Read the letters as numbers", text: `<p>Computers only do maths, so every character has an ID number from 0 to ${c.vocab_size - 1} (its <b>token</b>). These are the most recent letters the model can see, with their IDs. The highlighted one is the letter it is reading right now.</p>` },
+      { id: "emb", title: `Turn the letter into ${c.n_embd} numbers`, text: `<p>The ID is looked up in a table to get ${c.n_embd} numbers that describe the letter (its <b>embedding</b>). Another ${c.n_embd} numbers that describe its <b>position</b> are added on top. Teal squares are positive, red are negative.</p><p>During training these numbers drifted into place so that letters that behave alike, such as vowels, get similar lists.</p>` }]),
+      ...Array.from({ length: c.n_layer }, (_, i) => ({ id: "L" + i, title: `Layer ${i + 1}: attention, then neurons`, text: L_TEXT(c, i, c.n_layer), layer: i })),
+      c.vocab_size > 256 ? { id: "out", title: "Score every possible next word piece", text: `<p>The final ${c.n_embd} numbers are turned into one score (a <b>logit</b>) for each of the ${c.vocab_size.toLocaleString()} word pieces. Softmax turns the scores into chances that add to 100%. Darker squares are more likely, and red is the favourite.</p><p>Then the model rolls weighted dice to choose, adds that piece to the page, and runs the whole thing again from stage 1. Because one piece is about 3.45 letters, it needs far fewer steps than the letter brain to write the same text.</p>` } :
+      { id: "out", title: "Score every possible next letter", text: `<p>The final ${c.n_embd} numbers are turned into one score (a <b>logit</b>) for each of the ${c.vocab_size} characters. Softmax turns the scores into chances that add to 100%. Darker squares are more likely, and red is the favourite.</p><p>Then the model rolls weighted dice to choose, adds that letter to the page, and runs the whole thing again from stage 1. It does all of this for every single letter.</p>` },
+    ];
+    $("nstages").textContent = STAGES.length;
+    $("stages").innerHTML = STAGES.map((s, i) => `
+    <div class="stage" id="st-${s.id}">
+      <div><div class="n">Stage ${i + 1} of ${STAGES.length}</div><h3>${s.title}</h3>${s.text}<div class="live" id="live-${s.id}"></div></div>
+      <div class="viz">${s.layer !== undefined
+        ? `<div class="sublab">Attention: ${c.n_head} heads (rows) looking back at recent letters</div><canvas id="cv-${s.id}a" tabindex="0"></canvas><div class="sublab">Neurons: all ${4 * c.n_embd} in this layer</div><canvas id="cv-${s.id}m" tabindex="0"></canvas>`
+        : `<canvas id="cv-${s.id}" tabindex="0"></canvas>`}<div class="info" id="info-${s.id}">Tap or hover over a square to inspect it.</div></div>
+    </div>`).join("");
+    for (const s of STAGES) {
+      const info = $("info-" + s.id);
+      for (const suf of ["", "a", "m"]) { const cv = $("cv-" + s.id + suf); if (cv) wireInspector(cv, info); }
+    }
+  }
+
+  // colours resolved from CSS so both themes work
+  let C = {};
+  function readColours() {
+    const probe = document.createElement("span"); document.body.appendChild(probe);
+    for (const k of ["teal", "red", "field", "ink", "mute", "line"]) { probe.style.color = `var(--${k})`; C[k] = getComputedStyle(probe).color.match(/[\d.]+/g).slice(0, 3).map(Number); }
+    probe.remove();
+  }
+  const rgb = a => `rgb(${a.join(",")})`;
+  const mix = (a, b, t) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(",")})`;
+  const heat = (v, m) => mix(C.field, v >= 0 ? C.teal : C.red, Math.sqrt(Math.min(1, Math.abs(v) / (m || 1))));
+  const maxAbs = a => { let m = 1e-6; for (const v of a) m = Math.max(m, Math.abs(v)); return m; };
+
+  // hit regions per canvas for the inspector
+  const hits = new Map();
+  function paint(cv, h, fn) {
+    const W = cv.clientWidth || cv.parentElement.clientWidth, dpr = devicePixelRatio || 1;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(h * dpr); cv.style.height = h + "px";
+    const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, h);
+    g.textAlign = "center"; g.textBaseline = "middle";
+    const regions = []; hits.set(cv, regions);
+    fn(g, W, (x, y, w, hh, info) => regions.push([x, y, w, hh, info]));
+  }
+  function wireInspector(cv, infoEl) {
+    const pick = e => {
+      const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      const hit = (hits.get(cv) || []).find(([hx, hy, w, h]) => x >= hx && x < hx + w + 2 && y >= hy && y < hy + h + 2);
+      if (hit) infoEl.innerHTML = hit[4];
+    };
+    cv.addEventListener("pointermove", pick); cv.addEventListener("pointerdown", pick);
+  }
+
+  function gridViz(cv, vals, colorOf, describe) {
+    const W = cv.parentElement.clientWidth, cols = W < 520 ? 32 : 64, gap = 2;
+    const cw = (W - gap * (cols - 1)) / cols, ch = Math.max(6, Math.min(cw, 13)), rows = Math.ceil(vals.length / cols);
+    paint(cv, rows * (ch + gap), (g, _W, hit) => {
+      vals.forEach((v, i) => {
+        const x = (i % cols) * (cw + gap), y = Math.floor(i / cols) * (ch + gap);
+        g.fillStyle = colorOf(v); g.fillRect(x, y, cw, ch); hit(x, y, cw, ch, describe(i, v));
+      });
+    });
+  }
+
+  function drawAll() {
+    if (!model || !model.trace) return;
+    readColours();
+    const tr = model.trace, chars = model.chars, T = tr.ctx.length + 1, cur = chars[tr.id];
+    const W = $("stages").clientWidth, small = W < 520;
+    const ctxIds = [...tr.ctx, tr.id];
+
+    // 1. tokens
+    {
+      const cv = $("cv-tok"), w = cv.parentElement.clientWidth, n = Math.max(6, Math.min(24, Math.floor(w / 40))), ids = ctxIds.slice(-n);
+      const tw = (w - 3 * (n - 1)) / n;
+      paint(cv, 62, (g, _W, hit) => ids.forEach((id, i) => {
+        const x = i * (tw + 3), on = i === ids.length - 1;
+        g.fillStyle = on ? rgb(C.red) : rgb(C.field); g.fillRect(x, 0, tw, 40);
+        g.fillStyle = on ? "#fff" : rgb(C.ink); g.font = "20px 'IM Fell English', serif"; g.fillText(tileCh(chars[id]), x + tw / 2, 21);
+        g.fillStyle = rgb(C.mute); g.font = "12px 'Work Sans', sans-serif"; g.fillText(id, x + tw / 2, 53);
+        hit(x, 0, tw, 62, `<b>${esc(nameCh(chars[id]))}</b> is token number <b>${id}</b>${on ? ", the letter being read now" : `, ${ids.length - 1 - i} letters back`}.`);
+      }));
+      $("live-tok").innerHTML = `Now reading ${esc(nameCh(cur))}, token <b>${tr.id}</b>, at position ${T} of its ${model.c.block_size}-letter window.`;
+    }
+    // 2. embedding
+    {
+      const m = maxAbs(tr.emb);
+      gridViz($("cv-emb"), [...tr.emb], v => heat(v, m), (i, v) => `Embedding number <b>${i + 1}</b> of ${tr.emb.length} for ${esc(nameCh(cur))}: <b>${v.toFixed(2)}</b>. On its own a single number means little; the pattern across all ${tr.emb.length} is what carries meaning.`);
+      let pos = 0, neg = 0; for (const v of tr.emb) v > 0 ? pos++ : neg++;
+      $("live-emb").innerHTML = `${esc(nameCh(cur))} at position ${T} became ${tr.emb.length} numbers: ${pos} positive, ${neg} negative.`;
+    }
+    // 3-6. layers
+    tr.layers.forEach((L, li) => {
+      const cva = $(`cv-L${li}a`), w = cva.parentElement.clientWidth, n = Math.max(6, Math.min(32, Math.floor(w / (small ? 20 : 26))));
+      const ids = ctxIds.slice(-n), tw = (w - 2 * (n - 1)) / n, th = small ? 20 : 24;
+      paint(cva, L.att.length * (th + 2), (g, _W, hit) => {
+        g.font = `${small ? 13 : 16}px 'IM Fell English', serif`;
+        L.att.forEach((a, h) => {
+          const ws = [...a].slice(-n), mw = Math.max(...ws, 1e-6);
+          ws.forEach((wt, i) => {
+            const t = wt / mw, x = i * (tw + 2), y = h * (th + 2), back = ids.length - 1 - i;
+            g.fillStyle = mix(C.field, C.teal, Math.sqrt(t)); g.fillRect(x, y, tw, th);
+            g.fillStyle = t > 0.55 ? "#fff" : rgb(C.ink); g.fillText(tileCh(chars[ids[i]]), x + tw / 2, y + th / 2 + 1);
+            hit(x, y, tw, th, `Layer ${li + 1}, head ${h + 1} gives ${esc(nameCh(chars[ids[i]]))} (${back ? back + " letters back" : "the current letter"}) <b>${pct(wt)}</b> of its attention.`);
+          });
+        });
+      });
+      const mm = maxAbs(L.mlp);
+      gridViz($(`cv-L${li}m`), [...L.mlp], v => heat(v, mm), (i, v) => model.c.spiking ? `Layer ${li + 1}, neuron <b>#${i + 1}</b> of ${L.mlp.length}: ${v ? "<b>SPIKE!</b> It crossed its threshold and reset to zero" : `charge <b>${L.volt[i].toFixed(2)}</b> of 1.00, no spike`}.` : `Layer ${li + 1}, neuron <b>#${i + 1}</b> of ${L.mlp.length}: output <b>${v.toFixed(2)}</b>${v > 0.5 * mm ? ", firing strongly" : v > 0.1 * mm ? ", firing a little" : ", quiet"}.`);
+      const heads = L.att.map((a, h) => { let b = 0; for (let t = 1; t < a.length; t++) if (a[t] > a[b]) b = t; const back = T - 1 - b; return `head ${h + 1} on ${esc(nameCh(chars[ctxIds[b]]))} (${back ? back + " back" : "itself"}, ${pct(a[b])})`; });
+      let top = 0, strong = 0; L.mlp.forEach((v, i) => { if (v > L.mlp[top]) top = i; if (v > 0.5 * mm) strong++; });
+      $(`live-L${li}`).innerHTML = `Focused most: ${heads.join("; ")}. ${model.c.spiking ? `<b>${strong}</b> of ${L.mlp.length} neurons spiked on this letter; the rest stayed silent.` : `<b>${strong}</b> of ${L.mlp.length} neurons fired strongly; the most active was #${top + 1}.`}`;
+    });
+    // 7. output
+    {
+      const cv = $("cv-out"), w = cv.parentElement.clientWidth, cols = w < 520 ? 13 : 22, gap = 2, tw = (w - gap * (cols - 1)) / cols;
+      const pr = model.probs(tr.logits, +$("temp").value, model.c.vocab_size), P = new Float32Array(model.c.vocab_size);
+      for (const e of pr) P[e.id] = e.p;
+      const best = pr[0].id, mp = pr[0].p;
+      paint(cv, Math.ceil(chars.length / cols) * (tw + gap), (g, _W, hit) => {
+        g.font = `${Math.min(18, tw * 0.6)}px 'IM Fell English', serif`;
+        chars.forEach((ch, i) => {
+          const x = (i % cols) * (tw + gap), y = Math.floor(i / cols) * (tw + gap), t = P[i] / mp;
+          g.fillStyle = i === best ? rgb(C.red) : mix(C.field, C.teal, Math.sqrt(t)); g.fillRect(x, y, tw, tw);
+          g.fillStyle = i === best || t > 0.55 ? "#fff" : rgb(C.ink); g.fillText(ch === "\n" ? "↵" : ch === " " ? "␣" : ch, x + tw / 2, y + tw / 2 + 1);
+          hit(x, y, tw, tw, `${esc(nameCh(ch))}: score (logit) <b>${tr.logits[i].toFixed(2)}</b>, so a <b>${pct(P[i])}</b> chance of coming next at creativity ${$("temp").value}.`);
+        });
+      });
+      $("live-out").innerHTML = `Top guesses for what follows ${esc(nameCh(cur))}: ${pr.slice(0, 3).map(e => `${esc(nameCh(chars[e.id]))} ${pct(e.p)}`).join(", ")}. Next, it rolls the dice.`;
+    }
+    const pp = lastPick ? (lastPick.pr.find(e => e.id === lastPick.id) || { p: 0 }).p : 0;
+    const pk = lastPick ? ` A moment ago the dice chose that ${esc(cur === " " ? "space" : cur === "\n" ? "new line" : "letter")}, when its odds were ${pct(pp)}; the other ${pct(1 - pp)} was shared among every other possible letter.` : "";
+    $("now").innerHTML = `<b>Right now:</b> the model has just read ${esc(nameCh(cur))} and is deciding the letter after it.${pk}`;
+  }
+  const stRO = new ResizeObserver(() => { if (!running) drawAll(); }); stRO.observe($("stages"));
+  const redraw = () => { drawAll(); drawLoss(); };
+  new MutationObserver(redraw).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", redraw);
+
+  // ---- loss chart ---------------------------------------------------------------
+  const LOSS = [[0, 4.237, 4.239], [500, 2.002, 2.058], [1000, 1.679, 1.845], [1500, 1.543, 1.734], [2000, 1.466, 1.649], [2500, 1.408, 1.620], [3000, 1.383, 1.592], [3500, 1.358, 1.556], [4000, 1.338, 1.557], [4500, 1.328, 1.545], [5000, 1.321, 1.545]];
+  const MARKS = [[0, 4.239, "Untrained"], [1500, 1.734, "1,500 steps"], [4500, 1.545, "4,500 steps"]];
+  function drawLoss() {
+    const s = $("loss"), W = s.clientWidth, H = s.clientHeight; if (!W) return;
+    readColours();
+    const small = W < 520, l = 40, r = small ? 16 : 110, t = 22, b = 40;
+    const X = v => l + v / 5000 * (W - l - r), Y = v => t + (4.4 - v) / (4.4 - 1.2) * (H - t - b);
+    const line = k => LOSS.map((d, i) => `${i ? "L" : "M"}${X(d[0]).toFixed(1)},${Y(d[k]).toFixed(1)}`).join("");
+    const yt = [1.5, 2, 2.5, 3, 3.5, 4], xt = small ? [0, 2500, 5000] : [0, 1000, 2000, 3000, 4000, 5000];
+    const txt = (x, y, s2, o = "") => `<text x="${x}" y="${y}" font-size="12" fill="${rgb(C.mute)}" ${o}>${s2}</text>`;
+    s.innerHTML = `
+      ${yt.map(v => `<line x1="${l}" x2="${W - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="${rgb(C.line)}"/>` + txt(l - 8, Y(v), v, 'text-anchor="end" dominant-baseline="middle"')).join("")}
+      ${xt.map(v => txt(X(v), H - b + 18, v.toLocaleString(), 'text-anchor="middle"')).join("")}
+      ${txt((l + W - r) / 2, H - 4, "training steps", 'text-anchor="middle"')}
+      ${txt(l, 10, "loss (lower is better)")}
+      <path d="${line(1)}" fill="none" stroke="${rgb(C.teal)}" stroke-width="2.5"/>
+      <path d="${line(2)}" fill="none" stroke="${rgb(C.red)}" stroke-width="2.5"/>
+      ${small ? `<text x="${W - r}" y="${Y(2.7)}" text-anchor="end" font-size="12" fill="${rgb(C.teal)}">teal: practice text</text><text x="${W - r}" y="${Y(2.95)}" text-anchor="end" font-size="12" fill="${rgb(C.red)}">red: unseen text</text>`
+        : `<text x="${X(5000) + 8}" y="${Y(1.321) + 6}" dominant-baseline="middle" font-size="13" fill="${rgb(C.teal)}">practice text</text><text x="${X(5000) + 8}" y="${Y(1.545) - 6}" dominant-baseline="middle" font-size="13" fill="${rgb(C.red)}">unseen text</text>`}
+      ${MARKS.map(([x, y, n], i) => `<circle cx="${X(x)}" cy="${Y(y)}" r="6" fill="${rgb(C.red)}" stroke="${rgb(C.field)}" stroke-width="2"/><text x="${X(x) + (i ? 0 : 12)}" y="${Y(y) - (i ? 14 : -2)}" text-anchor="${i ? "middle" : "start"}" dominant-baseline="${i ? "auto" : "middle"}" font-size="13" font-weight="600" fill="${rgb(C.ink)}">${n}</text>`).join("")}`;
+  }
+  const lossRO = new ResizeObserver(drawLoss); lossRO.observe($("lossfig"));
+
+  // On the public website the two big brains (13 and 17 MB) may not be uploaded yet.
+  // If their files are missing, grey out their buttons and the comparison instead of failing.
+  Promise.all(["weights-big.json", "weights-tok.json"].map(f => fetch(f, { method: "HEAD" }).then(r => r.ok, () => false)))
+    .then(ok => {
+      if (ok.every(Boolean)) return;
+      for (const ix of [3, 4]) { const b = document.querySelector(`#brain button[data-b="${ix}"]`); if (b) { b.disabled = true; b.title = "Not on this website yet"; } }
+      $("cgo").disabled = true;
+      $("cstatus").textContent = "The two big brains aren't on this website yet, so this comparison is switched off for now.";
+    });
+  useBrain(2, true);
+}
+</script>
+</body>
+</html>
