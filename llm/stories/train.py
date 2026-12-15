@@ -171,4 +171,9 @@ json.dump({"run": args.run or "main", "variant": args.variant, "about": VARIANTS
            "pieces_read_M": round(step * args.batch * cfg.block_size / 1e6, 1),
            "weights_M": round(model.num_params() / 1e6, 2), "used_per_word_M": round(active / 1e6, 2), "device": dev_name},
           open(os.path.join(OUT, "result.json"), "w"), indent=1)
+# The run is done, so its progress file (weights + optimizer memory, ~0.4 GB) is no longer needed.
+# model.pt (the best brain) stays. This keeps a whole race from filling up the disk.
+for leftover in (CK, CK + ".tmp"):
+    if os.path.exists(leftover):
+        os.remove(leftover)
 print(f"Finished. Best unseen loss {best:.3f}. Try it: python chat.py" + (f" {args.run}" if args.run else ""), flush=True)
