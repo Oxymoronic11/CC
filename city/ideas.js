@@ -160,7 +160,7 @@ const byId = new Map();
 const active = new Map();        // citizen -> their current (unfinished) invention
 const live = [];                 // inventions that hold an adoption slot (launched or later)
 const slotOwner = new Array(MAX_SLOTS).fill(null);
-let uses = null;                 // Uint32Array: bit s = citizen uses the invention in slot s
+let uses = new Uint32Array(C.MAX);   // bit s = citizen uses the invention in slot s
 const tech = {};                 // unlocked technologies
 const feed = [];                 // recent breakthroughs
 const names = new Set();
@@ -429,22 +429,33 @@ C.jobNames.startup = 'startup employee';
 { const jt = C.jobTitle;            // founders are 'founder', not 'startup employee'
   C.jobTitle = i => { const b = C.B[P.work[i]]; return b && b.type === 'startup' && (P.flags[i] & F_FOUND) && b.data.idea && byId.get(b.data.idea) && byId.get(b.data.idea).founder === i ? 'founder' : jt(i) } }
 C.addType('startup', {name: 'Startup', res: 0, jobs: 12, size: 'lot', color: '#cdeee4', roof: '#1f9e89', h: 2});
+/* Move a startup into its building (also called after a reload for an HQ that was still being built,
+   because build.js's onDone callback does not survive a save). */
+function attachB(v, b) {
+  if (!b || !C.B[b.id] || v.stage === 'failed') return;
+  const i = v.inventor;
+  v.b = b.id; v.building = ''; b.name = v.name + ' HQ'; b.data.idea = v.id; C.markDirty();
+  if (C.alive(i) && P.age[i] >= 18 && P.age[i] < 70 && P.work[i] !== b.id) C.setJob(i, b.id);
+  if (v.company && v.company.b == null) try { v.company.b = b.id } catch (e) {}
+}
+/* An HQ under construction: once the site on its lot has become a startup building, move in. */
+function checkPendingHQ(v) {
+  if (v.building !== 'under construction' || v.b >= 0 || v.lot == null) return;
+  const lot = C.lots[v.lot]; if (!lot) { v.building = ''; return }
+  const b = C.B[lot.building];
+  if (b && (b.type === 'site' || b.type === 'bigsite')) return;              // still being built
+  if (b && b.type === 'startup' && !b.data.idea) attachB(v, b); else v.building = '';   // the site went away: a garage it is
+}
 function setupStartup(v) {
   const i = v.inventor; v.founder = i; P.flags[i] |= F_FOUND;
-  // the company (economy.js) if it exists
-  const attach = b => {
-    if (!b || !C.B[b.id]) return;
-    v.b = b.id; b.name = v.name + ' HQ'; b.data.idea = v.id; C.markDirty();
-    if (P.age[i] >= 18 && P.age[i] < 70 && P.work[i] !== b.id) C.setJob(i, b.id);
-    if (v.company && v.company.b == null) try { v.company.b = b.id } catch (e) {}
-  };
+  const attach = b => attachB(v, b);
   // 1) build.js: commission a new startup building on an empty lot
   let placed = false;
   if (C.build && typeof C.build.commission === 'function') {
     const lot = emptyLot();
     if (lot) try {
       const site = C.build.commission('startup', lot.id, {payer: i, name: v.name, company: v.company, onDone: b => attach(b && b.id != null ? b : C.B[lot.building])});
-      if (site) { placed = true; v.building = 'under construction' }
+      if (site) { placed = true; v.building = 'under construction'; v.lot = lot.id }
     } catch (e) {}
   }
   // 2) otherwise convert an empty commercial building (no workers, not owned by a company)
@@ -607,6 +618,7 @@ function unlock(v) {
 }
 function dailyEarly() {
   for (const v of list.slice()) {
+    if (v.building === 'under construction') checkPendingHQ(v);
     if (v.stage === 'idea') {
       // the morning after: pursue it, or shelve it
       const i = v.inventor; if (!C.alive(i)) { fail(v, 'its inventor is gone', true); continue }
@@ -668,6 +680,10 @@ function prune() {
 
 /* ---------------- hooks ---------------- */
 C.on('start', () => {
+  if (C.resumed) {                       // carrying on from a save: no first-time setup
+    try { resumeStart() } catch (e) { console.error('ideas resume', e) }
+    return;
+  }
   uses = new Uint32Array(C.MAX);
   rainLog = [C.weather]; computePains();
   // a few citizens are already working on something when we arrive
@@ -710,6 +726,89 @@ C.on('drawStatic', ctx => {   // a little light bulb on every running startup
     const x = (b.x + b.w) * C.TILE - 8, y = b.y * C.TILE + 8;
     ctx.fillStyle = '#ffd34d'; ctx.beginPath(); ctx.arc(x, y, 4.5, 0, 7); ctx.fill(); ctx.fillStyle = '#6b5a1a'; ctx.fillRect(x - 2, y + 4, 4, 2.5) }
 });
+
+/* ---------------- saving and loading ----------------
+   mods.ideas = {v, list (inventions; company objects stored as their id `cid`), live (ids in order), active
+   ([citizen, id]), uses (base64 of the Uint32 bits, first C.count entries), tech, feed, names, counters}.
+   slotOwner and byId are rebuilt. C.modSources ('idea:<id>') is saved by the engine and v.current with the list,
+   so applyFx carries on without doubling anything. */
+const SV = 1;
+const toB64 = u8 => { let s = ''; for (let k = 0; k < u8.length; k += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(k, k + 0x8000)); return btoa(s) };
+const fromB64 = str => { const s = atob(str), u = new Uint8Array(s.length); for (let k = 0; k < s.length; k++) u[k] = s.charCodeAt(k); return u };
+let loaded = false;                       // true when 'load' restored our state from a save
+C.on('save', mods => {
+  try {
+    const n = Math.min(C.count, uses.length);
+    mods.ideas = {v: SV, nextId, idx, adults, foodBase, cursor, carry, filter,
+      list: list.map(v => { const o = Object.assign({}, v); delete o.company; o.cid = v.company && v.company.id != null ? v.company.id : null; return o }),
+      live: live.map(v => v.id), active: [...active].map(([i, v]) => [i, v.id]),
+      uses: toB64(new Uint8Array(uses.buffer, 0, n * 4)), tech, feed: feed.slice(), names: [...names],
+      bornTimes: bornTimes.slice(), idxHist: idxHist.slice(), pains, rainLog: rainLog.slice()};
+  } catch (e) { console.error('ideas save', e) }
+});
+C.on('load', mods => {
+  loaded = false;
+  const S = mods && mods.ideas;
+  if (!S || S.v !== SV || !Array.isArray(S.list)) return;   // older save: start() makes a fresh, empty state
+  try {
+    list.length = 0; byId.clear(); active.clear(); live.length = 0; slotOwner.fill(null); names.clear();
+    for (const k in tech) delete tech[k];
+    feed.length = 0; bornTimes.length = 0; idxHist.length = 0; uses = new Uint32Array(C.MAX);
+    for (const o of S.list) {
+      if (!o || o.id == null) continue;
+      const v = Object.assign({}, o); v.company = null; v._cid = o.cid; delete v.cid;
+      v.effects = v.effects || {}; v.current = v.current || {}; v.hist = v.hist || []; v.sources = v.sources || [];
+      if (!(v.slot >= 0 && v.slot < MAX_SLOTS) || slotOwner[v.slot]) v.slot = -1; else slotOwner[v.slot] = v;
+      list.push(v); byId.set(v.id, v);
+    }
+    for (const id of S.live || []) { const v = byId.get(id); if (v && v.slot >= 0 && !live.includes(v)) live.push(v) }
+    for (const v of list) if (v.slot >= 0 && !live.includes(v)) live.push(v);       // never lose a slot holder
+    for (const [i, id] of S.active || []) { const v = byId.get(id); if (v) active.set(i, v) }
+    if (S.uses) { const u = fromB64(S.uses); new Uint8Array(uses.buffer).set(u.subarray(0, Math.min(u.length, uses.byteLength) & ~3)) }
+    let held = 0; for (let s = 0; s < MAX_SLOTS; s++) if (slotOwner[s]) held |= 1 << s;   // drop bits of slots nobody holds
+    for (let i = 0; i < C.count; i++) uses[i] &= held;
+    Object.assign(tech, S.tech || {});
+    feed.push(...(S.feed || []).slice(0, 40));
+    for (const nm of S.names || []) names.add(nm); for (const v of list) names.add(v.name);
+    bornTimes.push(...(S.bornTimes || []).slice(-300)); idxHist.push(...(S.idxHist || []).slice(-90));
+    if (S.pains) pains = Object.assign({}, pains, S.pains);
+    rainLog = Array.isArray(S.rainLog) ? S.rainLog.slice(-7) : [C.weather];
+    nextId = Math.max(S.nextId | 0, ...list.map(v => v.id + 1), 1);
+    idx = +S.idx || 100; adults = Math.max(1, S.adults | 0); foodBase = +S.foodBase || 0;
+    cursor = S.cursor | 0; carry = +S.carry || 0; filter = S.filter || 'active'; aiPending = false;
+    loaded = true;
+  } catch (e) {
+    console.error('ideas load', e);
+    list.length = 0; byId.clear(); active.clear(); live.length = 0; slotOwner.fill(null); uses = new Uint32Array(C.MAX);
+  }
+});
+function findCompany(cid, b, name) {
+  const E = C.econ; if (!E) return null;
+  try {
+    if (cid != null && Array.isArray(E.companies)) for (const co of E.companies) if (co && co.id === cid && (!name || co.name === name)) return co;
+    if (b >= 0 && E.companyOf) return E.companyOf(b) || null;
+  } catch (e) {}
+  return null;
+}
+/* 'start' after a reload (runs after every module's 'load', so economy.js has its companies back). */
+function resumeStart() {
+  if (!loaded) {
+    // an older save without our part: begin with no inventions, and clear what earlier ones left behind
+    const stale = [];
+    for (const key in C.modSources || {}) for (const src in C.modSources[key]) if (src.startsWith('idea:') && C.modSources[key][src] !== 1) stale.push([src, key]);
+    for (const [src, key] of stale) C.setMod(src, key, 1);
+    for (const id of C.byType.startup || []) { const b = C.B[id]; if (b && b.data && b.data.idea && !byId.has(b.data.idea)) { b.data.idea = 0; C.markDirty() } }
+    rainLog = [C.weather]; computePains(); computeIndex();
+    return;
+  }
+  for (const v of list) {
+    if (v._cid != null || (v.founder >= 0 && v.kind === 'product')) {
+      if (v.stage !== 'failed') v.company = findCompany(v._cid, v.b, v.name);
+    }
+    delete v._cid;
+    if (v.building === 'under construction') checkPendingHQ(v);
+  }
+}
 
 /* ---------------- talking ---------------- */
 const hash01 = (i, id) => ((Math.imul(i + 1, 2654435761) ^ Math.imul(id + 7, 40503)) >>> 0) % 10007 / 10007;

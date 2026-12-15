@@ -80,7 +80,14 @@ function calcFollowers(i){
   const w=B[P.work[i]];if(w)f+=Math.min(40,w.workers)*.35;
   f+=hash(i)%28;f*=.6+P.extra[i]*.8;fol[i]=f+bonus[i]}
 const following=i=>P.age[i]<13?0:Math.round(C.friendsOf(i).length*1.5+(hash(i*7)%60)+12+influencers.length*.4);
-const net=i=>{const inf=(C.info[i]||(C.info[i]={}));return inf.net||(inf.net={posts:[],dms:[]})};
+/* C.info[i].net = {handle, dms:[...]} is saved by the engine as JSON. The profile's recent posts are the same objects as in
+   the feed, so they live in a non-enumerable 'posts' property (skipped by JSON); our 'save' hook stores them once, by id. */
+function hidePosts(n,arr){try{delete n.posts}catch(e){}Object.defineProperty(n,'posts',{value:arr,writable:true,configurable:true,enumerable:false});return n}
+function net(i){const inf=(C.info[i]||(C.info[i]={}));let n=inf.net;
+  if(!n||typeof n!=='object')n=inf.net={dms:[]};
+  if(!Array.isArray(n.dms))n.dms=[];
+  const d=Object.getOwnPropertyDescriptor(n,'posts');if(!d||d.enumerable||!Array.isArray(d.value))hidePosts(n,d&&Array.isArray(d.value)?d.value:[]);
+  return n}
 /* Handles like @adaberg92, made once and cached on the profile. */
 function handle(i){const n=net(i);if(n.handle)return n.handle;
   const f=C.first(i).toLowerCase().replace(/[^a-z]/g,''),l=C.name(i).split(' ').pop().toLowerCase().replace(/[^a-z]/g,''),h=hash(i^P.fn[i]<<8);
@@ -418,7 +425,7 @@ function batchCitizen(i){
       ndm[i]++;ndm[f]++;dmsToday++;const sm=mod('socialOnline');
       P.social[i]=Math.min(100,P.social[i]+2.5*sm);P.social[f]=Math.min(100,P.social[f]+1.5*sm);
       if(rnd()<.08){const d={t:C.time,from:i,to:f,text:fill(pk(DMS),i,null)};
-        for(const x of [i,f]){const n=net(x);n.dms.unshift(d);if(n.dms.length>3)n.dms.pop()}
+        for(const x of [i,f]){const n=net(x);n.dms.unshift(d);if(n.dms.length>2)n.dms.pop()}
         dmSamples.unshift(d);if(dmSamples.length>20)dmSamples.pop()}}}
   // screen time: heavy users get a little fun and a small happiness cost
   if(s>.62&&(P.act[i]===A.online||P.act[i]===A.home)){P.fun[i]=Math.min(100,P.fun[i]+1);P.happy[i]=Math.max(0,P.happy[i]-.5*(s-.55)*mod('screenTime'))}}
@@ -469,15 +476,127 @@ function refreshAll(){
   let pop=0,adults=0;const sum=new Float64Array(NT);
   for(let i=0;i<C.count;i++){if(!P.alive[i])continue;pop++;if(P.age[i]>=13)adults++;const o=i*NT;for(let t=0;t<NT;t++)sum[t]+=intr[o+t];calcFollowers(i)}
   popN=pop;adultsN=adults;for(let t=0;t<NT;t++)topicAvg[t]=pop?sum[t]/pop/255:.4}
-C.on('start',()=>{
-  for(let i=0;i<C.count;i++)if(P.alive[i])setup(i);
-  refreshAll();newMatch();
-  // a handful of popular accounts to start with; more emerge from viral posts
+/* a handful of popular accounts to start with; more emerge from viral posts */
+function seedInfluencers(){
   const cand=[];for(let i=0;i<C.count;i++)if(P.alive[i]&&P.age[i]>=16&&P.age[i]<60)cand.push(i);
   cand.sort((a,b)=>P.extra[b]*P.creat[b]-P.extra[a]*P.creat[a]);
-  for(let k=0;k<Math.min(cand.length,Math.max(2,Math.round(popN/1500)));k++){const i=cand[k*3];if(i==null)break;bonus[i]=120+rnd()*300;calcFollowers(i);P.flags[i]|=INF;influencers.push(i)}
+  for(let k=0;k<Math.min(cand.length,Math.max(2,Math.round(popN/1500)));k++){const i=cand[k*3];if(i==null)break;bonus[i]=120+rnd()*300;calcFollowers(i);P.flags[i]|=INF;influencers.push(i)}}
+C.on('start',()=>{
+  if(C.resumed){
+    // resuming a saved city: the 'load' hook already restored everything; an older save without our part gets rebuilt
+    if(!loaded){try{rebuildFromOld()}catch(e){console.error('net rebuild',e)}}
+    started=true;return}
+  for(let i=0;i<C.count;i++)if(P.alive[i])setup(i);
+  refreshAll();newMatch();seedInfluencers();
   started=true;countOnline();sampleSearches();
   addHeadline(`Welcome to the Brightwater Daily: ${popN.toLocaleString()} residents and counting`,'morning')});
+
+/* ---------- saving and loading ---------- */
+const NET_V=1;
+const b64=u8=>{let s='';for(let k=0;k<u8.length;k+=0x8000)s+=String.fromCharCode.apply(null,u8.subarray(k,k+0x8000));return btoa(s)};
+const unb64=str=>{const s=atob(str),u=new Uint8Array(s.length);for(let k=0;k<s.length;k++)u[k]=s.charCodeAt(k);return u};
+const packArr=(a,len)=>b64(new Uint8Array(a.buffer,0,Math.min(a.length,len)*a.BYTES_PER_ELEMENT));
+function unpackArr(a,str){if(typeof str!=='string')return false;const u=unb64(str);const n=Math.floor(Math.min(u.length,a.byteLength)/a.BYTES_PER_ELEMENT)*a.BYTES_PER_ELEMENT;
+  new Uint8Array(a.buffer).set(u.subarray(0,n));return true}
+const BASE_TAGS=new Set(Object.keys(tagTopic));
+/* posts as arrays: feed posts keep their cascade state; profile-only or old viral posts are frozen (no longer spread) */
+const PF=['id','i','name','handle','t','text','topic','tags','kind','b','subj','sent','q','likes','reposts','lf','rf','seen','exposed','by','viral','ai'];
+const encPost=p=>PF.map(k=>k==='viral'||k==='ai'?(p[k]?1:0):p[k]);
+/* frozen posts (profile-only, or viral ones that left the feed) no longer spread: keep only what is shown */
+const encOld=p=>{const alive=C.alive(p.i);return [p.id,p.i,p.t,p.text,p.topic,p.kind,p.b,p.likes,p.reposts,p.viral?1:0,p.ai?1:0,Math.round((p.sent||0)*1e3)/1e3,p.subj,
+  alive&&p.name===C.name(p.i)?0:p.name,alive&&p.handle===handle(p.i)?0:p.handle]};
+function decPost(a){const p={};PF.forEach((k,j)=>p[k]=a[j]);p.viral=!!p.viral;p.ai=!!p.ai;
+  if(!Array.isArray(p.tags))p.tags=[];if(!Array.isArray(p.by))p.by=[];p.text=String(p.text||'');p.likes=+p.likes||0;p.reposts=+p.reposts||0;
+  for(const k of ['q','sent','lf','rf','seen','exposed'])p[k]=+p[k]||0;if(p.b==null)p.b=-1;return p}
+function decOld(a){const [id,i,t,text,topic,kind,b,likes,reposts,vir,ai,sent,subj,name,hd]=a;
+  return {id,i,name:name||(C.alive(i)?C.name(i):''),handle:hd||(C.alive(i)?handle(i):''),t,text:String(text||''),topic:topic||'life',tags:(String(text||'').match(/#[A-Za-z]\w*/g)||[]).slice(0,4),
+    kind:kind||'post',b:b??-1,subj:subj||null,sent:+sent||0,q:0,likes:+likes||0,reposts:+reposts||0,lf:+likes||0,rf:+reposts||0,seen:0,exposed:0,by:[],viral:!!vir,ai:!!ai}}
+const PROF_MAX=3,extraMax=()=>Math.max(3000,Math.round(popN*.5));
+function snapNet(){
+  const n=C.count,rec=[],olds=[],have=new Set();
+  for(const p of posts)if(p&&!have.has(p.id)){have.add(p.id);rec.push(encPost(p))}
+  const addOld=p=>{if(p&&!have.has(p.id)){have.add(p.id);olds.push(encOld(p))}};
+  for(const p of viral)addOld(p);
+  // the newest few posts of each profile (shown on the person page): everyone's latest post first, then older ones, newest first
+  const extra=[];
+  for(const k in C.info){const nn=C.info[k]&&C.info[k].net;if(!nn||!Array.isArray(nn.posts))continue;
+    nn.posts.slice(0,PROF_MAX).forEach((p,r)=>{if(p&&!have.has(p.id))extra.push([r,p])})}
+  extra.sort((a,b)=>a[0]-b[0]||b[1].t-a[1].t);for(const [,p] of extra.slice(0,extraMax()))addOld(p);
+  const prof=[];
+  for(const k in C.info){const nn=C.info[k]&&C.info[k].net;if(!nn||!Array.isArray(nn.posts)||!nn.posts.length)continue;
+    const ids=nn.posts.slice(0,PROF_MAX).filter(p=>p&&have.has(p.id)).map(p=>p.id);if(ids.length)prof.push([+k,...ids])}
+  const bon=[],lw=[];for(let i=0;i<n;i++){if(bonus[i])bon.push([i,bonus[i]]);if(lastWork[i]!==P.work[i])lw.push([i,lastWork[i]])}
+  const tt={};for(const k in tagTopic)if(!BASE_TAGS.has(k))tt[k]=tagTopic[k];
+  return {v:NET_V,count:n,rs,
+    intr:packArr(intr,n*NT),fol:packArr(fol,n),nposts:packArr(nposts,n),ndm:packArr(ndm,n),screen:packArr(screen,n),bedShift:packArr(bedShift,n),
+    bonus:bon,lastWork:lw,topicAvg:Array.from(topicAvg),popN,adultsN,
+    posts:rec,old:olds,feed:posts.map(p=>p.id),viral:viral.map(p=>p.id),prof,
+    headlines:headlines.map(h=>Object.assign({},h)),pending:pending.slice(),dmSamples:dmSamples.slice(),
+    searches:[...searches],trends:[...trends.values()].map(e=>[e.tag,e.score,e.hist,e.posts,e.topic]),tagTopic:tt,
+    moods:[...moods].map(([k,m])=>[k,m.label,m.v,m.n,m.last]),ratings:[...ratings].map(([b,r])=>[b,r.sum,r.n]),
+    influencers:influencers.slice(),vans,orderQ,hires:[...hires],layoffs:[...layoffs],hourPosts:hourPosts.slice(),match,coolT,
+    c:{pid,postsToday,postsYesterday,postsHour,dmsToday,dmsYesterday,deliveriesToday,deliveriesYesterday,ordersToday,onlineNow,acc,cascT,onlineT,batchPos,lastBreaking}}}
+function clearState(){
+  posts.length=0;viral.length=0;headlines.length=0;pending.length=0;influencers.length=0;vans.length=0;orderQ.length=0;dmSamples.length=0;hourPosts.length=0;
+  searches.clear();trends.clear();moods.clear();ratings.clear();hires=new Map();layoffs=new Map();for(const k in coolT)delete coolT[k];
+  intr.fill(0);fol.fill(0);bonus.fill(0);nposts.fill(0);ndm.fill(0);screen.fill(0);lastWork.fill(-2);bedShift.fill(0);topicAvg.fill(.4)}
+const num=(v,d=0)=>typeof v==='number'&&isFinite(v)?v:d;
+function loadNet(s){
+  clearState();const n=C.count;
+  if(typeof s.rs==='number')rs=s.rs|0;
+  unpackArr(intr,s.intr);unpackArr(fol,s.fol);unpackArr(nposts,s.nposts);unpackArr(ndm,s.ndm);unpackArr(screen,s.screen);unpackArr(bedShift,s.bedShift);
+  for(const [i,v] of s.bonus||[])if(i>=0&&i<MAX)bonus[i]=v;
+  for(let i=0;i<n;i++)lastWork[i]=P.work[i];for(const [i,v] of s.lastWork||[])if(i>=0&&i<MAX)lastWork[i]=v;
+  if(Array.isArray(s.topicAvg))s.topicAvg.forEach((v,t)=>{if(t<NT)topicAvg[t]=num(v,.4)});
+  popN=num(s.popN);adultsN=num(s.adultsN);
+  const byId=new Map();for(const a of s.posts||[]){try{const p=decPost(a);if(p.id!=null)byId.set(p.id,p)}catch(e){}}
+  for(const a of s.old||[]){try{const p=decOld(a);if(p.id!=null&&!byId.has(p.id))byId.set(p.id,p)}catch(e){}}
+  for(const id of s.feed||[]){const p=byId.get(id);if(p&&posts.length<MAXPOSTS)posts.push(p)}
+  for(const id of s.viral||[]){const p=byId.get(id);if(p)viral.push(p)}
+  // profiles: every saved net profile gets its hidden posts list back
+  for(const k in C.info){const nn=C.info[k]&&C.info[k].net;if(nn&&typeof nn==='object')hidePosts(nn,[])}
+  for(const row of s.prof||[]){const i=row[0];if(!(i>=0&&i<n)||!P.alive[i])continue;const nn=net(i);nn.posts=row.slice(1).map(id=>byId.get(id)).filter(Boolean)}
+  for(const h of s.headlines||[])if(h&&h.text)headlines.push(h);
+  for(const sp of s.pending||[])if(sp&&typeof sp.i==='number')pending.push(sp);
+  for(const d of s.dmSamples||[])if(d)dmSamples.push(d);
+  for(const [q,v] of s.searches||[])searches.set(q,v);
+  for(const k in s.tagTopic||{})tagTopic[k]=s.tagTopic[k];
+  for(const [tag,score,hist,np,topic] of s.trends||[])if(tag)trends.set(String(tag).toLowerCase(),{tag,score:num(score),hist:Array.isArray(hist)?hist:[],posts:num(np),topic:topic||'memes'});
+  for(const [k,label,v,cnt,last] of s.moods||[])moods.set(k,{label,v:num(v),n:num(cnt),last:num(last,C.time)});
+  for(const [b,sum,cnt] of s.ratings||[])ratings.set(b,{sum,n:cnt});
+  for(const i of s.influencers||[])if(C.alive(i)&&isInf(i))influencers.push(i);
+  for(const v of s.vans||[])if(v&&v.o&&Array.isArray(v.pts))vans.push(v);
+  for(const o of s.orderQ||[])if(o)orderQ.push(o);
+  hires=new Map(s.hires||[]);layoffs=new Map(s.layoffs||[]);
+  for(const x of s.hourPosts||[])hourPosts.push(num(x));
+  if(s.match&&s.match.rival)match=s.match;
+  Object.assign(coolT,s.coolT||{});
+  const c=s.c||{};
+  pid=num(c.pid);for(const p of byId.values())if(p.id>pid)pid=p.id;
+  postsToday=num(c.postsToday);postsYesterday=num(c.postsYesterday);postsHour=num(c.postsHour);dmsToday=num(c.dmsToday);dmsYesterday=num(c.dmsYesterday);
+  deliveriesToday=num(c.deliveriesToday);deliveriesYesterday=num(c.deliveriesYesterday);ordersToday=num(c.ordersToday);onlineNow=num(c.onlineNow);
+  acc=num(c.acc);cascT=num(c.cascT);onlineT=num(c.onlineT);batchPos=num(c.batchPos);lastBreaking=num(c.lastBreaking,-1e9);aiBusy=false;
+  // citizens the save doesn't cover (should not happen) get a fresh profile
+  if(num(s.count)<n)for(let i=num(s.count);i<n;i++)if(P.alive[i])setup(i);
+  if(!popN)refreshAll()}
+/* An older save without our part: keep what the engine saved (handles, influencer flags, profile posts) and rebuild the rest. */
+function rebuildFromOld(){
+  clearState();
+  for(let i=0;i<C.count;i++)if(P.alive[i]){setup(i);
+    const s=scr(i);bedShift[i]=P.age[i]>=13&&s>.6?Math.min(.75,(s-.6)*2):0}   // assume the old bedtime shift was already applied
+  const byId=new Map();
+  for(const k in C.info){const nn=C.info[k]&&C.info[k].net;if(!nn||typeof nn!=='object')continue;
+    const d=Object.getOwnPropertyDescriptor(nn,'posts'),old=d&&Array.isArray(d.value)?d.value:[];
+    const mine=[];for(const a of old){if(!a||a.id==null||typeof a.text!=='string')continue;let p=byId.get(a.id);if(!p){p=decPost(PF.map(f=>a[f]));byId.set(p.id,p)}mine.push(p)}
+    hidePosts(nn,mine);const i=+k;if(i>=0&&i<C.count)nposts[i]=mine.length;if(!Array.isArray(nn.dms))nn.dms=[]}
+  const all=[...byId.values()].sort((a,b)=>b.t-a.t);
+  for(const p of all){if(posts.length<MAXPOSTS)posts.push(p);if(p.viral&&viral.length<30)viral.push(p);if(p.id>pid)pid=p.id}
+  for(let i=0;i<C.count;i++)if(P.alive[i]&&isInf(i)){if(P.age[i]>=13){influencers.push(i);bonus[i]=120+rnd()*300}else P.flags[i]&=~INF}
+  refreshAll();newMatch();if(!influencers.length)seedInfluencers();
+  started=true;countOnline();sampleSearches()}
+let loaded=false;
+C.on('save',mods=>{try{mods.net=snapNet()}catch(e){console.error('net save',e)}});
+C.on('load',mods=>{loaded=false;try{const s=mods&&mods.net;if(s&&s.v===NET_V){loadNet(s);loaded=true}}catch(e){console.error('net load',e);loaded=false}});
 C.on('born',i=>{setup(i);calcFollowers(i)});
 C.on('died',i=>{const k=influencers.indexOf(i);if(k>=0)influencers.splice(k,1);P.flags[i]&=~INF});
 C.on('newDay',()=>{
@@ -615,7 +734,7 @@ C.addTab('net','Internet',render,{order:40,onClick:e=>{
 C.on('personSections',i=>{
   if(!started)return'';if(P.age[i]<13)return `<h3>Online</h3><p class="muted">Too young for Chirp. ${P.age[i]>=8?'Plays games on a tablet sometimes.':''}</p>`;
   const n=C.info[i]&&C.info[i].net,hrs=(scr(i)*5+.5).toFixed(1);
-  const ps=n?n.posts.slice(0,3):[];const dm=n?n.dms.slice(0,2):[];
+  const ps=n&&Array.isArray(n.posts)?n.posts.slice(0,3):[];const dm=n&&Array.isArray(n.dms)?n.dms.slice(0,2):[];
   const tops=TOPICS.map((t,k)=>[t,intr[i*NT+k]]).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>TLABEL[x[0]]||x[0]).join(', ');
   return `<h3>Online</h3><p><b>${esc(handle(i))}</b>${isInf(i)?' · <b>influencer</b>':''} · ${fmtN(fol[i])} followers · ${fmtN(following(i))} following · ${nposts[i]} posts · ${ndm[i]} messages</p>
   <p class="muted">Into ${esc(tops)} · about ${hrs} h a day on screens${bedShift[i]>0?' (stays up later because of it)':''}</p>
@@ -626,7 +745,7 @@ C.on('placeSections',b=>{
   return `<h3>On Chirp</h3>${r?`<p>Rated <b>${(r.sum/r.n).toFixed(1)}/5</b> from ${r.n} review${r.n>1?'s':''}</p>`:''}${ps.length?`<div class="feed">${ps.map(postHtml).join('')}</div>`:''}`});
 
 /* ---------- talking: persona lines and phrasebook replies ---------- */
-const lastPost=i=>{const n=C.info[i]&&C.info[i].net;return n&&n.posts[0]?n.posts[0]:null};
+const lastPost=i=>{const n=C.info[i]&&C.info[i].net;return n&&Array.isArray(n.posts)&&n.posts[0]?n.posts[0]:null};
 C.on('persona',i=>{
   if(!started||P.age[i]<13)return null;const tr=trending(3).map(t=>t.tag).join(', ');const lp=lastPost(i);
   return `On the social network Chirp you are ${handle(i)} with ${fmtN(fol[i])} followers${isInf(i)?' (a local influencer)':''}.${tr?` Trending in Brightwater right now: ${tr}.`:''}${lp?` Your last post: "${short(strip(lp.text),120)}"`:''}${headlines[0]?` Today's Brightwater Daily headline: "${headlines[0].text}".`:''}`});

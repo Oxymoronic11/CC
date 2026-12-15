@@ -178,3 +178,25 @@ family(i) -> {partner, kids, parents}
 ```
 
 Lives owns birth, ageing, death, marriage, households and talking to citizens.
+
+## Saving and loading (every module must support this)
+
+The city saves itself in the browser every minute and when the page is hidden, and the next visit carries on from the save. See "saving and loading" in engine.js.
+
+- **The engine saves:** all citizen arrays (`P`, up to `C.count`), every building object (including `b.data`), `C.info`, the log, `C.history`, `C.modSources`/`C.mods`, the seeded RNG, the clock and weather, and the plans in progress. Plans keep their plain fields (`act`, `b`, `until`, `label`, `data`…), but functions such as `onArrive` are dropped. So a plan must still make sense without its callback.
+- **Everything must be JSON-safe.** Building `b.data` and `C.info[i]` must be JSON-safe: no functions, no `Map`/`Set`, no references to company or other objects (use ids), and no cycles. If you keep richer objects there, strip them in `save` and rebuild them in `load`.
+- **Your module saves its own private state** in the `save` hook. Example: `C.on('save', mods => { mods.econ = {...} })`. Store plain JSON under your module id (`econ`, `build`, `net`, `ideas`, `lives`). Typed arrays can be turned into plain arrays, or packed into base64. Keep it compact: at 10,000 people the whole save should stay a few MB before compression.
+- **On load the order is:**
+  1. The engine restores its own state.
+  2. It sets `C.resumed = true` and `C.savedMods` (the mods object).
+  3. It runs the `load` hook with that object: `C.on('load', mods => { const s = mods.econ; ... })`.
+  4. It runs the usual `start` hook.
+  
+  In `start`, when `C.resumed` is true, skip first-time setup such as generating companies, staffing, seeding posts or first projects. Still do runtime-only setup such as caches, UI and timers. If your part of the save is missing (an older save), rebuild sensible state from what the engine restored. Never throw.
+- **The engine does not call `newDay`** on resume. Your stored "last processed day" must stay correct so nothing runs twice or gets skipped.
+- **The test is a round trip:**
+  1. Run some days.
+  2. Save with `await City.saves.save('auto')`.
+  3. Reload the page. With no `?new`/`?pop` in the address it loads the save.
+  4. Check that your module's numbers and lists match.
+  5. Keep running for days without errors.

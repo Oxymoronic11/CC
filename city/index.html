@@ -61,6 +61,7 @@ form{display:flex;gap:6px}
 input,select{font:inherit;font-size:16px;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--ink);min-height:40px;flex:1;width:100%}
 table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 dialog{border:0;border-radius:14px;padding:18px;max-width:520px;background:var(--panel);color:var(--ink)}dialog::backdrop{background:rgba(0,0,0,.5)}
+.chip.warn{background:#a33;color:#fff}
 .opt{display:flex;gap:8px;margin:10px 0 4px}.opt input{width:auto;min-height:0;flex:none;margin-top:4px}
 @media(max-width:900px){main{grid-template-columns:minmax(0,1fr);height:auto}.mapwrap{height:62vh}.side{max-height:80vh}.speed{margin-left:0}}
 </style>
@@ -72,6 +73,7 @@ dialog{border:0;border-radius:14px;padding:18px;max-width:520px;background:var(-
   <div id="chips"></div>
   <div class="speed" id="speed"><button data-s="0">Pause</button><button data-s="2" class="on">1×</button><button data-s="10">5×</button><button data-s="40">20×</button><button data-s="120">60×</button></div>
   <button class="chip" id="brainChip">Words: phrasebook</button>
+  <button class="chip" id="saveChip">Save</button>
 </header>
 <main>
   <div class="mapwrap"><canvas id="map" aria-label="Map of Brightwater"></canvas>
@@ -88,10 +90,21 @@ dialog{border:0;border-radius:14px;padding:18px;max-width:520px;background:var(-
   <div class="muted" id="aiStatus"></div>
   <label class="opt"><input type="radio" name="brain" value="endpoint"><span><b>My own model server</b> (OpenAI chat format).</span></label>
   <input type="url" id="epUrl" placeholder="http://localhost:8000/v1/chat/completions" aria-label="Server address"><div class="muted" id="epStatus"></div>
-  <h3>City size</h3><select id="popSel" aria-label="Starting population"><option value="1000">1,000 people</option><option value="3000">3,000 people</option><option value="6000">6,000 people</option><option value="10000">10,000 people</option></select>
+  
   <p class="muted">Changing the size restarts the city.</p>
   <div class="row"><button id="brainClose">Close</button></div>
 </dialog>
+<dialog id="saveBox">
+  <h2>Your city</h2>
+  <p id="saveInfo" class="muted"></p>
+  <div class="row"><button id="saveNow">Save now</button><button id="saveExport">Save to a file</button><button id="saveImport">Load from a file</button><input type="file" id="saveFile" accept=".json,application/json" hidden></div>
+  <p id="saveMsg" class="muted" aria-live="polite"></p>
+  <h3>Start a new city</h3>
+  <p class="muted">This replaces the city you have now. Save it to a file first if you want to keep it.</p>
+  <div class="row"><select id="popSel" aria-label="Starting population"><option value="1000">1,000 people</option><option value="3000">3,000 people</option><option value="6000">6,000 people</option><option value="10000">10,000 people</option></select><button id="newCity">Start a new city</button></div>
+  <div class="row"><button id="saveClose">Close</button></div>
+</dialog>
+
 <script src="engine.js"></script>
 <script src="economy.js"></script>
 <script src="build.js"></script>

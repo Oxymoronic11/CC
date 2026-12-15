@@ -42,7 +42,8 @@ const money = n => (Math.abs(n) >= 1e6 ? '$' + (n / 1e6).toFixed(1) + 'M' : Math
 const S = {
   sites: [],              // active site building ids
   siteSet: new Set(),
-  done: new Map(),        // site id -> onDone callback
+  done: new Map(),        // site id -> onDone callback (runtime only: lost on reload, see onFinish below)
+  co: new Map(),          // site id -> company object (runtime only; b.data keeps just its id)
   auto: true,             // organic growth on/off
   treasury: 2e6,          // fallback city funds when economy.js is missing
   demand: {res: 0, com: 0, ind: 0, office: 0, services: 0},
@@ -150,9 +151,13 @@ function commission(type, where, o = {}) {
     s.site = true;                                          // C.near() skips sites
     const who = o.by || (o.player ? 'the city (you)' : o.payer === 'city' ? 'the city council' : typeof o.payer === 'number' ? C.name(o.payer)
       : o.company && o.company.name ? o.company.name : 'a private developer');
+    // b.data stays JSON-safe (it is saved): companies are kept by id, callbacks in S.done, an optional plain `tag` describes the owner
+    const coObj = o.company && typeof o.company === 'object' ? o.company : o.payer && typeof o.payer === 'object' ? o.payer : null;
     s.data = {progress: 0, target: type, level: o.level || 1, work: workOf(type) * (o.level || 1), crew: crewOf(type), name: o.name || null,
-      payer: o.payer ?? null, who, player: !!o.player, started: C.time, cost, company: o.company || null, assigned: 0, where, from: o.from || null};
-    if (typeof o.onDone === 'function') S.done.set(s.id, o.onDone);
+      payer: o.payer && typeof o.payer === 'object' ? 'company' : o.payer ?? null, who, player: !!o.player, started: C.time, cost,
+      companyId: coObj && coObj.id != null ? coObj.id : null, assigned: 0, where, from: o.from || null, tag: jsonSafe(o.tag)};
+    if (coObj) S.co.set(s.id, coObj);
+    if (typeof o.onDone === 'function') { S.done.set(s.id, o.onDone); s.data.hasDone = true; }
     S.sites.push(s.id); S.siteSet.add(s.id);
     const nm = o.name ? ` “${C.esc(o.name)}”` : '';
     C.log(`Construction started on ${aOr(lower(type))}${nm} on ${C.esc(C.streetName(s))} (${C.esc(who)}).`, 'build');
@@ -160,6 +165,9 @@ function commission(type, where, o = {}) {
     return s;
   } catch (e) { console.error('build.commission', e); return null; }
 }
+function jsonSafe(v) { if (v == null) return null; try { return JSON.parse(JSON.stringify(v)); } catch (e) { return null; } }
+const findCo = id => { try { return id != null && C.econ && C.econ.companies ? C.econ.companies.find(c => c && c.id === id) || null : null; } catch (e) { return null; } };
+const finishFns = [];                                      // C.build.onFinish(fn): fn(newBuilding, siteData), also after a reload
 const ctxNow = () => ({h: C.hour(), day: C.day(), weekend: C.weekend(), rain: C.weather === 'rainy'});   // C.ctx is replaced by the canvas context
 /* Send idle builders waiting at a yard straight to a new site (otherwise they'd wait for the next shift). */
 function dispatch(s) {
@@ -180,15 +188,16 @@ function finish(s) {
   const nb = C.addBuilding(d.target, where, {level: d.level, name: d.name});
   for (const i of crew) P.until[i] = C.time;               // builders pick their next job right away
   const cb = S.done.get(s.id); S.done.delete(s.id);
+  const co = S.co.get(s.id) || findCo(d.companyId); S.co.delete(s.id);
   if (!nb) return;
-  nb.data.builtBy = d.who; nb.data.builtOn = C.day(); nb.data.newBuild = 1;
-  const co = d.company;
+  nb.data.builtBy = d.who; nb.data.builtOn = C.day(); nb.data.newBuild = 1; if (d.tag != null) nb.data.tag = d.tag;
   if (co && typeof co === 'object' && 'b' in co && (co.b == null || co.b === s.id || !C.B[co.b])) co.b = nb.id;
   if (nb.jobs >= 10) { S.recentWork.push({id: nb.id, t: C.time}); if (S.recentWork.length > 12) S.recentWork.shift(); }
   const big = nb.res >= 40 || nb.jobs >= 25 || isBlock(nb.type) || d.player;
   C.log(`<b>Finished:</b> <a href="#" data-bld="${nb.id}">${nb.name ? C.esc(nb.name) + ', ' : ''}${aOr('new ' + lower(nb.type))}</a> on ${C.esc(C.streetName(nb))}${nb.res ? ` with homes for ${nb.res}` : ''}${nb.jobs >= 5 ? `, ${nb.jobs} jobs` : ''}.`, 'build');
   if (big) C.toast(`New ${lower(nb.type)} opens on ${C.streetName(nb)}`);
   if (cb) { try { cb(nb); } catch (e) { console.error('build onDone', e); } }
+  for (const f of finishFns) { try { f(nb, d, !!cb); } catch (e) { console.error('build onFinish', e); } }
 }
 /* Move every household out of a building (to vacant homes, or out of town) and let its staff go. */
 function evict(b, why) {
@@ -211,7 +220,7 @@ function evict(b, why) {
 function demolish(id, why = 'demolished') {
   const b = C.B[id]; if (!b || b.type === 'cityhall') return false;
   if (S.siteSet.has(id)) {                                  // cancelling a project
-    S.sites.splice(S.sites.indexOf(id), 1); S.siteSet.delete(id); S.done.delete(id);
+    S.sites.splice(S.sites.indexOf(id), 1); S.siteSet.delete(id); S.done.delete(id); S.co.delete(id);
     for (let i = 0; i < C.count; i++) if (P.alive[i] && (P.at[i] === id || P.dest[i] === id)) P.until[i] = C.time;
     if (b.data.payer === 'city') refund('city', Math.round(b.data.cost * .5 * (1 - b.data.progress)));
   } else evict(b, why);
@@ -274,7 +283,7 @@ C.on('newHour', () => {
   }
   S.builders = nb;
 });
-C.on('buildingRemoved', b => { if (S.siteSet.has(b.id)) { S.siteSet.delete(b.id); S.sites = S.sites.filter(x => x !== b.id); S.done.delete(b.id); } });
+C.on('buildingRemoved', b => { if (S.siteSet.has(b.id)) { S.siteSet.delete(b.id); S.sites = S.sites.filter(x => x !== b.id); S.done.delete(b.id); S.co.delete(b.id); } });
 
 /* ---------- housing helpers ---------- */
 const unitsOf = b => Math.max(1, Math.floor(b.res / 3));
@@ -557,6 +566,7 @@ C.on('newDay', () => {
 /* ---------- start: builders' yards, a first look at demand, a couple of opening projects ---------- */
 C.on('start', () => {
   try {
+    if (C.resumed) { resumeStart(); return; }               // a loaded city: no new yards, hiring or opening projects
     const st = survey(); S.stats = st; computeDemand(st);
     const want = Math.max(2, Math.round(st.pop / 1000));
     for (let k = 0; k < want; k++) {
@@ -569,6 +579,68 @@ C.on('start', () => {
   } catch (e) { console.error('build start', e); }
 });
 C.on('born', i => { arrived[i] = -1; unhappyDays[i] = joblessDays[i] = homelessDays[i] = 0; });
+
+/* ---------- saving and loading ---------- */
+const b64 = u8 => { let s = ''; for (let k = 0; k < u8.length; k += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(k, k + 0x8000)); return btoa(s); };
+const unb64 = str => { const s = atob(str), u = new Uint8Array(s.length); for (let k = 0; k < s.length; k++) u[k] = s.charCodeAt(k); return u; };
+const packArr = (a, n) => b64(new Uint8Array(a.buffer, 0, n * a.BYTES_PER_ELEMENT));
+function unpackArr(a, str, fill) {
+  a.fill(fill);
+  if (typeof str !== 'string') return;
+  try { const u = unb64(str); new Uint8Array(a.buffer).set(u.subarray(0, Math.min(u.length - u.length % a.BYTES_PER_ELEMENT, a.byteLength))); } catch (e) { console.error('build load array', e); }
+}
+let loaded = false;                                        // true when this visit restored mods.build
+C.on('save', mods => {
+  const n = C.count;
+  mods.build = {v: 1, sites: S.sites.slice(), auto: S.auto, treasury: S.treasury, demand: S.demand, stats: S.stats, builders: S.builders,
+    mig: S.mig, inflow: S.inflow, recentWork: S.recentWork,
+    arrived: packArr(arrived, n), unhappy: packArr(unhappyDays, n), jobless: packArr(joblessDays, n), homeless: packArr(homelessDays, n)};
+});
+const num = (v, d) => (typeof v === 'number' && isFinite(v) ? v : d);
+C.on('load', mods => {
+  loaded = false; S.done.clear(); S.co.clear(); S.tool = null; S.name = ''; S.hover = null; S.msg = ''; lastHtml = '';
+  const m = mods && mods.build;
+  try {
+    unpackArr(arrived, m && m.arrived, -1); unpackArr(unhappyDays, m && m.unhappy, 0);
+    unpackArr(joblessDays, m && m.jobless, 0); unpackArr(homelessDays, m && m.homeless, 0);
+    if (!m || typeof m !== 'object') return;
+    S.sites = Array.isArray(m.sites) ? m.sites.filter(id => typeof id === 'number') : [];
+    S.auto = m.auto !== false; S.treasury = num(m.treasury, S.treasury);
+    if (m.demand && typeof m.demand === 'object') S.demand = Object.assign({res: 0, com: 0, ind: 0, office: 0, services: 0}, m.demand);
+    if (m.stats && typeof m.stats === 'object') S.stats = Object.assign({}, S.stats, m.stats);
+    S.builders = num(m.builders, 0); S.inflow = num(m.inflow, 30);
+    S.mig = Array.isArray(m.mig) ? m.mig.slice(-30) : [];
+    S.recentWork = Array.isArray(m.recentWork) ? m.recentWork.filter(r => r && typeof r.id === 'number').slice(-12) : [];
+    loaded = true;
+  } catch (e) { console.error('build load', e); loaded = false; }
+});
+/* Make a site's data whole again (older saves kept a company object in it, or lack fields). */
+function fixSite(b) {
+  const d = b.data = b.data || {};
+  if (!d.target || !C.TYPES[d.target]) return false;
+  if (d.company && typeof d.company === 'object') { if (d.companyId == null && d.company.id != null) d.companyId = d.company.id; }
+  delete d.company;
+  if (d.payer && typeof d.payer === 'object') d.payer = 'company';
+  d.level = d.level || 1; d.work = num(d.work, workOf(d.target) * d.level); d.crew = num(d.crew, crewOf(d.target));
+  d.progress = C.clamp(num(d.progress, 0), 0, 1); d.assigned = num(d.assigned, 0); d.started = num(d.started, C.time);
+  d.cost = num(d.cost, costOf(d.target)); d.who = d.who || 'a private developer'; d.player = !!d.player;
+  if (d.where == null) d.where = isBlock(d.target) ? C.lots[b.lots[0]].block : b.lots[0];
+  if (d.payer === undefined) d.payer = null; if (d.companyId === undefined) d.companyId = null;
+  b.site = true; return true;
+}
+function resumeStart() {
+  const ok = id => { const b = C.B[id]; return !!b && (b.type === 'site' || b.type === 'bigsite') && fixSite(b); };
+  if (loaded) S.sites = S.sites.filter(ok);
+  // older save, or sites the list missed: find every construction site among the buildings
+  const have = new Set(S.sites);
+  for (const b of C.B) if (b && (b.type === 'site' || b.type === 'bigsite') && !have.has(b.id) && ok(b.id)) S.sites.push(b.id);
+  S.siteSet = new Set(S.sites);
+  if (!loaded) {                                          // rebuild what we can see from the city itself
+    const st = survey(); S.stats = st; computeDemand(st);
+    S.builders = (C.byType.depot || []).reduce((n, id) => n + (C.B[id] ? C.B[id].workers : 0), 0);
+    for (let i = 0; i < C.count; i++) if (P.alive[i] && (P.flags[i] & BIT_NEW)) arrived[i] = C.time - 1440;   // roughly: arrived recently
+  }
+}
 
 /* ---------- drawing ---------- */
 C.on('drawStatic', g => {
@@ -786,6 +858,7 @@ C.build = {
   funds: cityFunds,
   get auto() { return S.auto; }, set auto(v) { S.auto = !!v; },
   migration: () => S.mig.slice(),
+  onFinish: fn => { if (typeof fn === 'function') finishFns.push(fn); return fn; },   // fn(newBuilding, siteData, hadCallback)
   stats: () => S.stats,
   tool: t => setTool(t || null),
   WORK, CREW, COST,

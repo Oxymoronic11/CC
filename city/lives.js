@@ -43,6 +43,7 @@
    FLAGS: bit 0 = pregnant, bit 1 = sick, bit 2 = grieving.
    MODIFIERS READ: birthRate, lifespan, health. No new keys.
    ADDS: a 'cemetery' building type (Brightwater Cemetery), where funerals are held.
+   SAVES: everything above (mods.lives); an older save without it gets families rebuilt from households.
    ============================================================================ */
 (() => {
 'use strict';
@@ -201,7 +202,7 @@ L.status = i => (C.alive(i) ? sameStatusLabel(i) : '');
    ============================================================================ */
 C.addType('cemetery', {name: 'Cemetery', res: 0, jobs: 2, size: 'block', visit: [], color: '#9fbf8f', roof: '#8aa77c', h: 0});
 if (C.jobNames) C.jobNames.cemetery = 'groundskeeper';
-C.on('generate', () => {
+function placeCemetery() {
   let best = null, bd = 1e9; const [cx, cy] = C.center;
   for (const b of C.blocks) {
     if (b.wet || b.big >= 0 || (b.district !== 'suburbs' && b.district !== 'outskirts')) continue;
@@ -209,7 +210,8 @@ C.on('generate', () => {
     const d = Math.hypot(b.x + 4 - (cx - 40), b.y + 4 - (cy - 36)); if (d < bd) { bd = d; best = b; }
   }
   if (best) C.addBuilding('cemetery', best.id, {name: 'Brightwater Cemetery'});
-});
+}
+C.on('generate', placeCemetery);
 C.on('drawStatic', ctx => {
   for (const id of C.byType.cemetery || []) {
     const b = C.B[id]; if (!b) continue; const T = C.TILE, px = b.x * T + 1, py = b.y * T + 1, w = b.w * T - 2, h = b.h * T - 2;
@@ -232,11 +234,12 @@ const FEM = new Set('Ada Cara Elena Femi Hana Jada Lena Nia Pia Rosa Tara Uma Ya
 const MASC = new Set('Ben Dev Gus Ivan Mo Omar Xavi Zane Bruno Gabe Hugo Jonas Luis Nico Rafa Theo Ugo Will Yusuf Dario Finn Hiro Jack Leo Oscar Tomas Vik Cyrus Enzo Gio Kofi Nate Pedro Ravi Viggo Yosef'.split(' '));
 const fits = (sex, n) => !(sex === 1 ? MASC : FEM).has(n);
 function fitName(i) { for (let k = 0; k < 12 && !fits(P.sex[i], C.first(i)); k++) P.fn[i] = C.ri(0, C.FIRST.length - 1); }
+const orient = (i, u) => { const h = (Math.imul(u, 2654435761) >>> 0) % 100; ORIENT[i] = h < 90 ? 0 : h < 97 ? 1 : 2; };
 C.on('born', (i, o) => {
   fitName(i);
   STAGE[i] = 0; DATE[i] = -1; RELT[i] = C.time; DUE[i] = 0; DAD[i] = 0; SICKT[i] = 0; SEV[i] = 0; IMMUNE[i] = 0; MOOD[i] = 0;
   const r = reg(i, (o && o.lifeOrigin) || (started ? 'moved' : 'grew'));
-  const h = (Math.imul(r.u, 2654435761) >>> 0) % 100; ORIENT[i] = h < 90 ? 0 : h < 97 ? 1 : 2;
+  orient(i, r.u);
   if (started && !(o && o.lifeOrigin)) { newcomers.push(r.u); if (P.age[i] < 18) r.orig = 'moved'; }
 });
 /* Work out who is whose parent inside each household, and who is married to whom. */
@@ -259,6 +262,10 @@ function inferFamilies(people) {
   }
 }
 C.on('start', () => {
+  if (C.resumed) {          // carrying on from a save: the 'load' hook restored everything (or rebuild from an older save)
+    try { if (!loaded) rebuildOld(); } catch (e) { console.error('lives rebuild', e); }
+    started = true; wrapTalk(); countBands(); return;
+  }
   const Y = YEAR(), now = C.time, all = [];
   for (let i = 0; i < C.count; i++) {
     if (!P.alive[i]) continue; all.push(i);
@@ -901,6 +908,116 @@ C.on('event', (html, kind, w) => {
   const imp = /promot/i.test(txt) ? 6 : /fired|laid off|let go|lost (his|her|their) job/i.test(txt) ? 7 : /hired|new job|founded|started a (business|company)|invent/i.test(txt) || kind === 'idea' ? 6 : 0;
   if (imp) remember(w, txt.slice(0, 140), imp);
 });
+
+/* ============================================================================
+   Saving and loading. The engine saves P (ages, flags, partners...) and C.info (memories);
+   we save our typed arrays (up to C.count, as base64), the family records (as compact
+   tuples), stats, feed, pending weddings and funerals, all exactly.
+   ============================================================================ */
+const ARR = {U, STAGE, DATE, RELT, DUE, DAD, SICKT, SEV, IMMUNE, MOOD, ORIENT};
+const enc = a => { const u = new Uint8Array(a.buffer, 0, Math.min(C.count, MAX) * a.BYTES_PER_ELEMENT); let s = '';
+  for (let k = 0; k < u.length; k += 0x8000) s += String.fromCharCode.apply(null, u.subarray(k, k + 0x8000)); return btoa(s); };
+const dec = (a, str) => { if (typeof str !== 'string') return; const b = atob(str), n = Math.min(b.length, a.byteLength), u = new Uint8Array(a.buffer);
+  for (let k = 0; k < n; k++) u[k] = b.charCodeAt(k); };
+const fx = x => (Number.isFinite(x) ? x : 0);
+const pairs = a => { const o = []; for (let k = 0; k < a.length; k++) if (typeof a[k] === 'number') o.push(k, fx(a[k])); return o; };   // sparse [index, value, ...]
+const unpairs = (a, src) => { a.length = 0; if (Array.isArray(src)) for (let k = 0; k + 1 < src.length; k += 2) a[src[k]] = src[k + 1]; };
+/* A record is a tuple; fields that are usually empty come last and trailing empties are left out.
+   The name is kept only for the departed (the living use their current name). */
+const RDEF = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1];
+function packRec(r) {
+  const dead = !(r.i >= 0 && P.alive[r.i] && U[r.i] === r.u);
+  const a = [r.u, dead ? -1 : r.i, r.s, r.p, r.k, fx(r.b), r.orig === 'grew' ? 0 : r.orig, fx(r.movedT), fx(r.job), r.m ? [r.m.u, fx(r.m.t)] : 0,
+    dead || r.n !== C.name(r.i) ? r.n : 0, fx(r.d), fx(r.da), r.why || 0, r.loss.length ? r.loss.flatMap(l => [l.u, l.rel, fx(l.t)]) : 0, r.ex, r.div ? 1 : 0,
+    r.wid ? [r.wid.u, fx(r.wid.t)] : 0, fx(r.retT), r.where || 0, r.gone ? 1 : r.gone === false ? 0 : -1];
+  let n = a.length; while (n > 5 && a[n - 1] === RDEF[n - 1]) n--;
+  a.length = n; return a;
+}
+function unpackRec(a) {
+  const loss = [], l = Array.isArray(a[14]) ? a[14] : []; for (let k = 0; k + 2 < l.length; k += 3) loss.push({u: l[k], rel: l[k + 1], t: l[k + 2]});
+  const i = a[1] == null ? -1 : a[1] | 0;
+  const r = {u: a[0], n: a[10] ? String(a[10]) : i >= 0 ? C.name(i) : 'someone', i, s: a[2] | 0, p: Array.isArray(a[3]) ? a[3] : [], k: Array.isArray(a[4]) ? a[4] : [],
+    b: +a[5] || 0, d: +a[11] || 0, da: +a[12] || 0, why: a[13] || '', orig: a[6] || 'grew', m: a[9] ? {u: a[9][0], t: a[9][1]} : null, loss,
+    ex: a[15] | 0, div: !!a[16], wid: a[17] ? {u: a[17][0], t: a[17][1]} : null, movedT: +a[7] || 0, job: +a[8] || 0, retT: +a[18] || 0, where: a[19] || ''};
+  if (a[20] === 1) r.gone = true; else if (a[20] === 0) r.gone = false;
+  return r;
+}
+function countBands() {
+  bandsM.fill(0); bandsF.fill(0);
+  for (let i = 0; i < C.count; i++) if (P.alive[i]) { const a = P.age[i], band = a >= 100 ? 10 : (a / 10) | 0; if (P.sex[i]) bandsF[band]++; else bandsM[band]++; }
+}
+function resetAll() {
+  for (const k in ARR) ARR[k].fill(0); DATE.fill(-1);
+  recs.clear(); nextU = 1; deadQ.length = 0; newcomers.length = 0; feed.length = 0; weddings.length = 0; funerals.length = 0;
+  inf.length = 0; lastV.length = 0; birthsAt.length = 0;
+  Object.assign(S, {births: 0, deaths: 0, weddings: 0, separations: 0, adoptions: 0, today: {b: 0, d: 0, w: 0}, hist: [], ages: [], causes: {}});
+}
+/* A birth plan's onArrive is a function, which the save drops: put it back. */
+function relinkPlans() { for (const [, p] of C.plans) if (p && p.lives === 'birth' && !p.onArrive) p.onArrive = (j, bb) => { deliver(j, bb); }; }
+C.on('save', mods => {
+  try {
+    const arr = {}; for (const k in ARR) arr[k] = enc(ARR[k]);
+    const rs = []; for (const r of recs.values()) rs.push(packRec(r));
+    mods.lives = {v: 1, yd: L.yearDays, rates: Object.assign({}, L.rates), nextU, n: C.count, arr, recs: rs, deadQ: deadQ.slice(), newcomers: newcomers.slice(),
+      S: {births: S.births, deaths: S.deaths, weddings: S.weddings, separations: S.separations, adoptions: S.adoptions, today: Object.assign({}, S.today),
+        hist: S.hist.slice(), ages: S.ages.slice(), causes: Object.assign({}, S.causes)},
+      feed: feed.map(e => ({t: e.t, kind: e.kind, parts: e.parts.map(x => typeof x === 'string' ? x : {u: x.u})})),
+      weddings: weddings.map(w => ({ua: w.ua, ub: w.ub})), funerals: funerals.map(f => ({u: f.u, n: f.n, venue: f.venue, att: f.att.slice(), day: f.day})),
+      inf: pairs(inf), lastV: pairs(lastV), birthsAt: pairs(birthsAt), now: Object.assign({}, L.now), vac: vacancy, season};
+  } catch (e) { console.error('lives save', e); }
+});
+let loaded = false;
+C.on('load', mods => {
+  loaded = false; const s = mods && mods.lives;
+  if (!s || s.v !== 1) return;            // an older save: 'start' rebuilds families from what the engine restored
+  try {
+    resetAll();
+    if (+s.yd > 0) L.yearDays = +s.yd;
+    if (s.rates) for (const k in L.rates) if (typeof s.rates[k] === 'number') L.rates[k] = s.rates[k];
+    for (const k in ARR) dec(ARR[k], s.arr && s.arr[k]);
+    for (let i = C.count; i < MAX; i++) DATE[i] = -1;
+    let mu = 0;
+    for (const a of s.recs || []) { if (!Array.isArray(a)) continue; const r = unpackRec(a); if (!r.u) continue; if (r.i >= 0 && !(P.alive[r.i] && U[r.i] === r.u)) r.i = -1; recs.set(r.u, r); if (r.u > mu) mu = r.u; }
+    nextU = Math.max(+s.nextU || 1, mu + 1);
+    for (const u of s.deadQ || []) if (recs.has(u)) deadQ.push(u);
+    for (const u of s.newcomers || []) newcomers.push(u);
+    const st = s.S || {};
+    for (const k of ['births', 'deaths', 'weddings', 'separations', 'adoptions']) S[k] = +st[k] || 0;
+    S.today = Object.assign({b: 0, d: 0, w: 0}, st.today); S.hist = Array.isArray(st.hist) ? st.hist : []; S.ages = Array.isArray(st.ages) ? st.ages : []; S.causes = st.causes || {};
+    if (Array.isArray(s.feed)) feed.push(...s.feed.filter(e => e && Array.isArray(e.parts)).slice(0, 80));
+    if (Array.isArray(s.weddings)) weddings.push(...s.weddings);
+    if (Array.isArray(s.funerals)) funerals.push(...s.funerals.filter(f => f && Array.isArray(f.att)));
+    unpairs(inf, s.inf); unpairs(lastV, s.lastV); unpairs(birthsAt, s.birthsAt);
+    if (s.now) L.now = Object.assign({sick: 0, pregnant: 0, grieving: 0, couples: 0}, s.now);
+    if (typeof s.vac === 'number') vacancy = s.vac; if (typeof s.season === 'number') season = s.season;
+    // anyone alive without a record (should not happen) gets one now
+    for (let i = 0; i < C.count; i++) if (P.alive[i]) { const r = recs.get(U[i]); if (!r) { reg(i, 'grew'); orient(i, U[i]); } else r.i = i; }
+    relinkPlans(); resT = jobT = null; started = true; loaded = true;
+  } catch (e) { console.error('lives load', e); resetAll(); loaded = false; }
+});
+/* An older save without our part: rebuild sensible lives from the engine's citizens. */
+function rebuildOld() {
+  resetAll();
+  const Y = YEAR(), now = C.time, all = []; let whole = 0;
+  for (let i = 0; i < C.count; i++) if (P.alive[i]) { all.push(i); if (P.age[i] % 1 === 0) whole++; }
+  const spread = whole > all.length / 2;                          // ages never spread out: spread birthdays over the year
+  for (const i of all) {
+    if (spread) P.age[i] = Math.min(P.age[i] + C.rand() * .98, 104);
+    const adult = P.age[i] >= 18, r = reg(i, adult && C.rand() < .45 ? 'moved' : 'grew'); orient(i, r.u); RELT[i] = now;
+    if (r.orig === 'moved') r.movedT = now - C.ri(1, Math.max(1, Math.floor(P.age[i] - 18))) * Y;
+    if (P.work[i] >= 0) r.job = now - C.rand() * Math.max(0, P.age[i] - 18) * Y * .5 - 1;
+    if (P.flags[i] & SICK) { SEV[i] = 1; SICKT[i] = now + (.3 + C.rand()) * 1440; }
+    if (P.flags[i] & GRIEF) MOOD[i] = -3;
+  }
+  for (const i of all) if (P.flags[i] & PREG) {
+    const p = partnerOf(i); if (p >= 0 && P.sex[i] === 1) { DUE[i] = now + C.rand() * .75 * Y; DAD[i] = U[p]; } else P.flags[i] &= ~PREG;
+  }
+  started = false; inferFamilies(all); started = true;
+  let res = 0, used = 0; for (const b of C.B) if (b && b.res > 0 && !b.site) { res += b.res; used += b.residents; }
+  vacancy = res ? 1 - used / res : 0; season = C.temp < 8 ? 2.2 : C.temp < 14 ? 1.4 : .7;
+  if (!(C.byType.cemetery || []).some(id => C.B[id])) try { placeCemetery(); } catch (e) { console.error('lives cemetery', e); }
+  relinkPlans();
+}
 
 /* ============================================================================
    UI: Person "Life" section, Place notes, Lives tab, chips

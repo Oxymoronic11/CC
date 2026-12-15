@@ -354,6 +354,15 @@ C.near = (types, x, y, k, filter) => origNear(types, x, y, k, vacantSet.size ? (
 /* ---------- start: companies for every workplace, rebalance staffing, owners ---------- */
 C.on('start', () => {
   try {
+    if (C.resumed && restored) {          // a reload: the 'load' hook brought everything back, only runtime setup here
+      ready = true;
+      if (!E.live || E.live.companies == null) hourly();
+      if (!top.length) topCache();
+      return;
+    }
+    if (C.resumed) {                       // an older save without our part: set the economy up afresh on the restored city
+      resetState(); for (let i = 0; i < C.count; i++) P.flags[i] &= ~(OWNER | STRIKE);
+    }
     for (const b of B) if (b && b.jobs > 0 && b.type !== 'site' && !coByB[b.id]) createCompany({b: b.id, cash: 0, name: '-'});
     // labour force and staffing targets: the engine's random fill leaves some sectors empty
     let lf = 0; for (let i = 0; i < C.count; i++) if (P.alive[i] && P.age[i] >= 18 && P.age[i] < 65) lf++;
@@ -946,6 +955,102 @@ C.on('persona', i => {
   const job = co ? `You work at ${co.name} (${co.product}) earning ${money(wageFor(i, co))} a day${co.owner === i ? ', and you own it' : ''}.` : '';
   const state = P.flags[i] & BROKE ? 'You are behind on your bills and worried about money.' : P.money[i] > 3000 ? 'You are comfortable with money.' : 'Money is tight but okay.';
   return `${job} Rent costs you ${money(r)} a day. ${state}`.trim();
+});
+
+/* ---------- saving and loading ----------
+   mods.econ = {v, E: the data fields of C.econ, flows (today's F), nextId, companies (without S and the day's
+   scratch lists), vacant, names, arr (per-citizen arrays as base64 of their bytes, up to C.count), grocer and
+   membership caches (building id -> company id: they steer C.near, which draws from the shared RNG), top}.
+   coByB is rebuilt from the companies, co.S from co.type, secCache on demand. */
+let restored = false;
+const SAVE_V = 1;
+const ARRS = {lastWork, lastStudy, studyDays, arrears, skipped, income, rentPaid, spentToday, spentYday};
+const ESAVE = ['funds', 'tax', 'policy', 'idx', 'outside', 'events', 'news', 'y', 'live', 'holiday', 'campus', 'inv', 'impBase',
+  'occ0', 'lastDay', 'startDay', 'wage0', 'cpiPrev', 'meal', 'gdpHist', 'mkt', 'made'];
+const E0 = JSON.parse(JSON.stringify(E));     // first-time values, for resetting after a failed load
+const CO_SKIP = new Set(['S', '_emp', '_order', '_eff', '_wages', '_made']);   // the last three are redone each midnight before use
+const CO_NUM = {cash: 0, wage: 100, price: 0, revenue: 0, costs: 0, profit: 0, payroll: 0, founded: 0, pm: 1, prod: 1, target: 1, lossDays: 0,
+  wage0: 0, cpi0: 1, strikeUntil: -1, _rev: 0, _eff: 0, _wages: 0, _sales: 0, _lost: 0, _cogs: 0, _made: 0};
+function toB64(a, n) {
+  const u8 = new Uint8Array(a.buffer, a.byteOffset, n * a.BYTES_PER_ELEMENT); let s = '';
+  for (let k = 0; k < u8.length; k += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(k, k + 0x8000));
+  return btoa(s);
+}
+function fromB64(str, a) {
+  const s = atob(str), u8 = new Uint8Array(a.buffer, a.byteOffset, a.byteLength), n = Math.min(s.length, u8.length);
+  for (let k = 0; k < n; k++) u8[k] = s.charCodeAt(k);
+}
+function resetState() {
+  E.companies.length = 0; coByB.length = 0; vacantSet.clear(); usedNames.clear(); grocer.length = 0; top = [];
+  for (const ms of MEMBERSHIP) ms.cache.length = 0;
+  for (const k in ARRS) ARRS[k].fill(0);
+  for (const k in E0) if (k !== 'companies') E[k] = JSON.parse(JSON.stringify(E0[k]));
+  for (const k of ESAVE) if (!(k in E0)) delete E[k];
+  F = newFlows(); nextId = 1; restored = false;
+}
+function packCo(co) {
+  const o = {};
+  for (const k in co) { const v = co[k]; if (CO_SKIP.has(k) || v === undefined || typeof v === 'function') continue; o[k] = v }
+  return o;
+}
+function unpackCo(o) {
+  const co = Object.assign({}, o);
+  co.type = co.type || 'office'; co.S = sec(co.type); co.kind = co.kind || co.S.kind;
+  for (const k in CO_NUM) if (typeof co[k] !== 'number' || !isFinite(co[k])) co[k] = k === 'wage0' ? co.wage : CO_NUM[k];
+  if (typeof co.b !== 'number') co.b = -1;
+  if (typeof co.owner !== 'number') co.owner = -1;
+  co.alive = co.alive !== false; co.name = String(co.name || 'A local business'); co.product = co.product || 'services';
+  for (const k of ['stock', 'use', '_used']) co[k] = Object.assign({food: 0, goods: 0}, co[k] || {});
+  if (!Array.isArray(co.hist)) co.hist = [];
+  co._emp = [];
+  return co;
+}
+// cache arrays indexed by building id -> [[buildingId, companyId], ...]; null (nothing near) is kept as -1
+function packCache(cache, keepNull) {
+  const out = [];
+  for (let id = 0; id < cache.length; id++) { const co = cache[id]; if (co) out.push([id, co.id]); else if (keepNull && co === null) out.push([id, -1]) }
+  return out;
+}
+function unpackCache(list, cache, byId) {
+  for (const [id, cid] of list || []) { if (cid < 0) { cache[id] = null; continue } const co = byId.get(cid); if (co) cache[id] = co }
+}
+C.on('save', mods => {
+  try {
+    if (!ready) return;
+    const n = C.count, arr = {}, e = {};
+    for (const k in ARRS) arr[k] = toB64(ARRS[k], n);
+    for (const k of ESAVE) if (E[k] !== undefined) e[k] = E[k];
+    mods.econ = {v: SAVE_V, day: E.lastDay, count: n, E: e, flows: F, nextId, companies: E.companies.map(packCo),
+      vacant: [...vacantSet], names: [...usedNames], arr, grocer: packCache(grocer, false),
+      members: MEMBERSHIP.map(ms => packCache(ms.cache, true)), top: top.map(co => co.id)};
+  } catch (e) { console.error('economy save', e) }
+});
+C.on('load', mods => {
+  restored = false;
+  const s = mods && mods.econ; if (!s || s.v !== SAVE_V || !Array.isArray(s.companies)) return;
+  try {
+    resetState();
+    const byId = new Map();
+    for (const o of s.companies) { if (!o) continue; const co = unpackCo(o); E.companies.push(co); byId.set(co.id, co) }
+    for (const k of ESAVE) if (s.E && s.E[k] !== undefined) E[k] = s.E[k];
+    if (typeof E.funds !== 'number' || !isFinite(E.funds)) E.funds = E0.funds;
+    if (typeof E.lastDay !== 'number') E.lastDay = C.day();
+    if (typeof E.startDay !== 'number') E.startDay = E.lastDay;
+    E.inv ||= {food: 6000, goods: 20000}; E.impBase ||= {food: -1, goods: -1};
+    F = Object.assign(newFlows(), s.flows || {});
+    let maxId = 0; for (const co of E.companies) if (co.id > maxId) maxId = co.id;
+    nextId = Math.max(s.nextId | 0, maxId + 1);
+    for (const co of E.companies) if (co.alive && co.b >= 0 && B[co.b]) coByB[co.b] = co;
+    for (const id of s.vacant || []) if (B[id] && !coByB[id]) vacantSet.add(id);
+    for (const nm of s.names || []) usedNames.add(nm);
+    for (const co of E.companies) if (co.name && co.name !== '-') usedNames.add(co.name);
+    const n = Math.min(C.count, s.count | 0);
+    for (const k in ARRS) if (typeof (s.arr || {})[k] === 'string') { fromB64(s.arr[k], ARRS[k]); ARRS[k].fill(0, n) }
+    unpackCache(s.grocer, grocer, byId);
+    MEMBERSHIP.forEach((ms, k) => unpackCache((s.members || [])[k], ms.cache, byId));
+    top = (s.top || []).map(id => byId.get(id)).filter(Boolean);
+    restored = true;
+  } catch (e) { console.error('economy load', e); resetState() }
 });
 
 /* ---------- map: empty businesses look boarded up ---------- */

@@ -2,7 +2,13 @@
 
 A modern city of thousands of people who live whole lives on their own. They are born, go to school, find work, fall in love, start families, invent things, post online, build the city bigger, grow old and die. You can watch, talk to anyone, and build things yourself.
 
-Open `index.html` in a browser, keeping all the `.js` files next to it. There's no install and no build step. Pick the starting size (1,000 to 10,000 people) under **Words** → **City size**, or add `?pop=10000` to the address.
+Open `index.html` in a browser, keeping all the `.js` files next to it. There's no install and no build step.
+
+**Your city is saved.** It saves itself in your browser every minute or two and whenever you leave the page. The next time you open it, it carries on where you left off. The **Save** button at the top lets you:
+- save right away
+- save the city to a file, as a backup or to move it to another computer
+- load a city from a file
+- start a new city of 1,000 to 10,000 people
 
 ## What's simulated
 
@@ -49,6 +55,7 @@ With an AI on, each person's prompt includes their family, memories, job, money,
 ## How it's built
 
 - `engine.js` is the core. It handles the map, buildings, citizens (kept in typed arrays so 10,000+ people stay fast), routines, movement, drawing, tabs and the brain.
+- Saving: the engine packs everything (citizens' typed arrays, buildings, logs, plans) and each module adds its own state through the `save` and `load` hooks. The save is gzipped into IndexedDB: about 0.8 MB at 3,000 people and 2 MB at 10,000.
 - Each other file is a plug-in module. It uses hooks (`City.on('newDay', …)`), decision rules (`City.addDecider`) and modifiers (`City.setMod`) and never edits the engine. See [MODULES.md](MODULES.md) for the contract.
 - Modules talk to each other through small public objects: `City.econ`, `City.build`, `City.net`, `City.ideas` and `City.lives`. Each module still works if the others are missing.
 

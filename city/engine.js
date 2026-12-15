@@ -7,7 +7,7 @@ const C={};
 /* ================= hooks ================= */
 const hooks={init:[],generate:[],start:[],newDay:[],newHour:[],tick:[],citizenTick:[],arrive:[],leave:[],
   persona:[],replies:[],personSections:[],placeSections:[],drawWorld:[],drawOverlay:[],
-  buildingAdded:[],buildingRemoved:[],born:[],died:[],event:[],stats:[],click:[],drawStatic:[],stats_panel:[],stats_chips:[]};
+  buildingAdded:[],buildingRemoved:[],born:[],died:[],event:[],stats:[],click:[],drawStatic:[],stats_panel:[],stats_chips:[],save:[],load:[]};
 C.hooks=hooks;
 C.on=(name,fn)=>{if(!hooks[name])throw new Error('unknown hook '+name);hooks[name].push(fn);return fn};
 const run=(name,...a)=>{for(const f of hooks[name])try{f(...a)}catch(e){console.error('hook',name,e)}};
@@ -25,6 +25,7 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const cap=s=>s.charAt(0).toUpperCase()+s.slice(1);
 const gauss=()=>{let u=0,v=0;while(!u)u=rand();while(!v)v=rand();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)};
 Object.assign(C,{rand,ri,pick,clamp,esc,cap,gauss});
+C.getSeed=()=>seed;C.setSeed=v=>{seed=v|0};
 
 /* ================= modifiers =================
    Inventions and policies change the city by multiplying named knobs. Read with C.mod(key).
@@ -602,10 +603,90 @@ function generate(){
   for(let i=0;i<C.count;i++){if(!P.alive[i])continue;for(let k=0;k<3;k++){const j=ri(0,C.count-1);if(!P.alive[j])continue;
     const same=P.home[j]===P.home[i]||P.work[j]===P.work[i]&&P.work[i]>=0||Math.abs(P.age[j]-P.age[i])<8;if(same||rand()<.2)C.addFriend(i,j)}}
 }
-function start(){
-  ui();run('init');generate();
+/* ================= saving and loading =================
+   The whole city is saved in the browser (IndexedDB) every minute and when the page is hidden, and loaded again on the
+   next visit. A save = the engine's state (citizens' typed arrays, buildings, clock, logs, history, plans, info)
+   plus whatever each module puts in the 'save' hook: C.on('save', mods => { mods.econ = {...} }).
+   On load the engine restores its own state, sets C.resumed = true, runs the 'load' hook with that mods object
+   (each module restores its part) and then the usual 'start' hook (modules skip their first-time setup when C.resumed). */
+const SAVE_V=1;
+const b64=u8=>{let s='';for(let k=0;k<u8.length;k+=0x8000)s+=String.fromCharCode.apply(null,u8.subarray(k,k+0x8000));return btoa(s)};
+const unb64=str=>{const s=atob(str),u=new Uint8Array(s.length);for(let k=0;k<s.length;k++)u[k]=s.charCodeAt(k);return u};
+const PER={wp:10,friends:6};
+function snapshot(){
+  const n=C.count,arr={};
+  for(const k in P){const a=P[k],len=n*(PER[k]||1);arr[k]=b64(new Uint8Array(a.buffer,0,len*a.BYTES_PER_ELEMENT))}
+  const pl=[];for(const [i,p] of plans){const o={};for(const k in p){const v=p[k];if(typeof v!=='function')o[k]=v}pl.push([i,o])}
+  const mods={};run('save',mods);
+  return {v:SAVE_V,savedAt:Date.now(),name:C.cityName||'Brightwater',seed,time:C.time,weather:C.weather,temp:C.temp,count:n,free:C.free,
+    pop:C.population(),config:C.config,modSources:C.modSources||{},cam:{x:cam.x,y:cam.y,z:cam.z},
+    P:arr,B:B.map(b=>b?Object.assign({},b):null),byType:C.byType,info:C.info,LOG:LOG.slice(0,200),history:C.history.slice(-24*14),plans:pl,mods}}
+function restore(S){
+  if(!S||S.v!==SAVE_V)throw new Error('save version');
+  buildMap();seed=S.seed|0;C.time=S.time;C.weather=S.weather;C.temp=S.temp;C.config=Object.assign(C.config,S.config||{});
+  B.length=0;for(const k in C.byType)delete C.byType[k];
+  for(const b of S.B){B.push(b);if(!b)continue;b.data=b.data||{};for(const l of b.lots)lots[l].building=b.id;
+    if(C.TYPES[b.type]&&C.TYPES[b.type].size==='block'||b.lots.length>1)blocks[lots[b.lots[0]].block].big=b.id;(C.byType[b.type]=C.byType[b.type]||[]).push(b.id)}
+  if(S.byType){for(const k in C.byType)delete C.byType[k];for(const k in S.byType)C.byType[k]=S.byType[k].filter(id=>B[id]&&B[id].type===k)}
+  C.count=S.count;C.free=S.free||[];
+  for(const k in P){const a=P[k];if(!S.P[k])continue;const u=unb64(S.P[k]);new Uint8Array(a.buffer).set(u.subarray(0,Math.min(u.length,a.byteLength)))}
+  C.info=S.info||{};LOG.length=0;LOG.push(...(S.LOG||[]));C.history.length=0;C.history.push(...(S.history||[]));C.last=C.history[C.history.length-1];
+  C.modSources={};C.mods={};for(const key in S.modSources||{})for(const src in S.modSources[key])C.setMod(src,key,S.modSources[key][src]);
+  plans.clear();for(const [i,p] of S.plans||[])plans.set(i,p);
+  if(S.cam)Object.assign(cam,S.cam);C.cityName=S.name;
+  C.resumed=true;C.savedMods=S.mods||{};staticDirty=true}
+/* gzip when the browser can, so a 10,000-person city is about 1-2 MB */
+async function pack(obj){const txt=JSON.stringify(obj);
+  if(typeof CompressionStream==='undefined')return new Blob([txt],{type:'application/json'});
+  return await new Response(new Blob([txt]).stream().pipeThrough(new CompressionStream('gzip'))).blob()}
+async function unpack(blob){const head=new Uint8Array(await blob.slice(0,2).arrayBuffer());
+  if(head[0]===0x1f&&head[1]===0x8b)return JSON.parse(await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).text());
+  return JSON.parse(await blob.text())}
+const DB={db:null,
+  open(){if(this.db)return Promise.resolve(this.db);return new Promise((res,rej)=>{let r;try{r=indexedDB.open('brightwater',1)}catch(e){return rej(e)}
+    r.onupgradeneeded=()=>r.result.createObjectStore('saves');r.onsuccess=()=>res(this.db=r.result);r.onerror=()=>rej(r.error);r.onblocked=()=>rej(new Error('blocked'))})},
+  async put(k,v){const db=await this.open();return new Promise((res,rej)=>{const tx=db.transaction('saves','readwrite');tx.objectStore('saves').put(v,k);tx.oncomplete=()=>res(true);tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error)})},
+  async get(k){const db=await this.open();return new Promise((res,rej)=>{const tx=db.transaction('saves','readonly');const r=tx.objectStore('saves').get(k);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})},
+  async del(k){const db=await this.open();return new Promise((res,rej)=>{const tx=db.transaction('saves','readwrite');tx.objectStore('saves').delete(k);tx.oncomplete=()=>res(true);tx.onerror=()=>rej(tx.error)})}};
+const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error('timeout')),ms))]);
+const Saves={last:0,lastTime:-1,busy:false,ok:true,error:'',
+  async save(slot='auto',quiet){if(this.busy)return false;this.busy=true;
+    try{const t0=performance.now();const S=snapshot();const blob=await pack(S);
+      await DB.put(slot,{blob,meta:{savedAt:S.savedAt,day:C.day()+1,time:C.fmt(),pop:S.pop,size:blob.size}});
+      this.last=Date.now();this.lastTime=C.time;this.ok=true;this.error='';this.ms=Math.round(performance.now()-t0);this.size=blob.size;renderSaveChip();return true}
+    catch(e){console.error('save',e);this.ok=false;this.error=String(e.message||e);renderSaveChip();return false}finally{this.busy=false}},
+  async meta(slot='auto'){try{const r=await withTimeout(DB.get(slot),4000);return r?r.meta:null}catch{return null}},
+  async loadBlob(slot='auto'){const r=await withTimeout(DB.get(slot),4000);return r?r.blob:null},
+  async exportBlob(){return await pack(snapshot())},
+  async clear(){try{await DB.del('auto')}catch{}}};
+C.saves=Saves;C.snapshot=snapshot;C.pack=pack;C.unpack=unpack;
+function renderSaveChip(){const el=document.getElementById('saveChip');if(!el)return;
+  if(!Saves.ok){el.textContent='Not saved';el.title=Saves.error;el.classList.add('warn');return}el.classList.remove('warn');
+  if(!Saves.last){el.textContent='Save';return}
+  const s=Math.round((Date.now()-Saves.last)/1000);el.textContent=s<60?'Saved just now':`Saved ${Math.round(s/60)} min ago`}
+function startFresh(){generate();
   for(let i=0;i<C.count;i++)if(P.alive[i]){P.until[i]=C.time+rand()*90;const hb=B[P.home[i]];if(hb){P.x[i]=hb.door[0];P.y[i]=hb.door[1]}P.act[i]=A.sleep}
-  run('start');newDay();lastDay=C.day();lastHour=Math.floor(C.hour());sample();
+  run('start');newDay();lastDay=C.day();lastHour=Math.floor(C.hour());sample()}
+function resume(S){restore(S);run('load',C.savedMods);run('start');lastDay=C.day();lastHour=Math.floor(C.hour());
+  const away=Math.round((Date.now()-S.savedAt)/60000);
+  C.log(`<b>Welcome back.</b> ${esc(C.cityName||'Brightwater')} carried on from where you left it (saved ${away<2?'just now':away<120?away+' minutes ago':Math.round(away/60)+' hours ago'}).`,'city');
+  C.toast(`Welcome back to ${C.cityName||'Brightwater'}`)}
+async function start(){
+  ui();run('init');
+  const q=new URLSearchParams(location.search);let resumed=false;
+  if(!q.has('new')&&!q.has('pop')){
+    try{const blob=C.importBlob||await Saves.loadBlob('auto');if(blob){const S=await unpack(blob);resume(S);resumed=true;Saves.last=S.savedAt;Saves.lastTime=C.time}}
+    catch(e){console.error('could not load the saved city',e);C.loadError=String(e.message||e);
+      if(lots.length){try{await DB.put('broken',await DB.get('auto'))}catch{}location.replace(location.pathname+'?new=1');return}}}
+  if(!resumed)startFresh();
+  if(C.loadError)C.log(`<b>Your saved city could not be opened</b> (${esc(C.loadError.slice(0,80))}), so a new one was started. The old save was kept aside.`,'city');
+  if(q.has('new')||q.has('pop'))try{history.replaceState(null,'',location.pathname)}catch{}
+  // autosave every minute of real time (when the clock moved) and when the page is hidden or closed
+  setInterval(()=>{if(C.time!==Saves.lastTime&&Date.now()-Saves.last>(C.count>6000?110000:50000))Saves.save('auto')},10000);
+  setInterval(renderSaveChip,10000);
+  addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&C.time!==Saves.lastTime)Saves.save('auto')});
+  addEventListener('pagehide',()=>{if(C.time!==Saves.lastTime)Saves.save('auto')});
+  renderSaveChip();
   renderTabs();renderPanel(true);
   let last=performance.now(),panelT=0;
   function loop(now){
@@ -688,8 +769,31 @@ function ui(){
   if(store.get('model'))C.ui.model.value=store.get('model');
   setMode(store.get('mode')==='endpoint'?'endpoint':'rules');
   window.CityBrain={useCustom(fn){Brain.custom=fn;setMode('custom')},brain:Brain,city:C};
-  const popSel=$('popSel');if(popSel){const v=+(new URLSearchParams(location.search).get('pop')||store.get('pop')||3000);C.config.population=v;popSel.value=String(v);
-    popSel.onchange=()=>{store.set('pop',popSel.value);location.search='?pop='+popSel.value}}
+  const popSel=$('popSel');{const v=+(new URLSearchParams(location.search).get('pop')||store.get('pop')||3000);C.config.population=v;if(popSel)popSel.value=String(v)}
+  // the save menu: save now, save to / load from a file, start a new city
+  const sb=$('saveBox');if(!sb)return;
+  const info=async()=>{const m=await Saves.meta('auto');$('saveInfo').textContent=m?`Your city is saved in this browser: day ${m.day}, ${m.time}, ${m.pop.toLocaleString()} people (${(m.size/1e6).toFixed(1)} MB). It saves itself every minute or two and when you leave.`:
+    'Your city saves itself in this browser every minute or two and when you leave, and carries on when you come back.'};
+  $('saveChip').onclick=()=>{info();$('saveMsg').textContent='';$('newCity').textContent='Start a new city';sb.showModal?sb.showModal():sb.setAttribute('open','')};
+  $('saveClose').onclick=()=>sb.close();
+  const msg=t=>{$('saveMsg').textContent=t};
+  $('saveNow').onclick=async()=>{msg('Saving…');msg(await Saves.save('auto')?'Saved.':'Could not save here: '+Saves.error);info()};
+  $('saveExport').onclick=async()=>{msg('Packing your city…');
+    try{const txt=JSON.stringify(snapshot()),name=`brightwater-day${C.day()+1}.json`;
+      let dl=null;try{dl=window.claude&&window.claude.use?await withTimeout(window.claude.use('downloads'),3000):null}catch{}
+      if(dl){await dl.save({filename:name,data:new Blob([txt])});msg('Saved to a file.');return}
+      const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([txt],{type:'application/json'}));a.download=name;document.body.appendChild(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(a.href),60000);msg('Saved to a file in your downloads.')}
+    catch(e){msg(e&&e.code==='declined'?'Not saved.':'Could not save a file here ('+String(e.message||e.code||e).slice(0,80)+').')}};
+  $('saveImport').onclick=()=>$('saveFile').click();
+  $('saveFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;msg('Reading '+f.name+'…');
+    try{const S=await unpack(f);if(!S||S.v!==SAVE_V||!S.P)throw new Error('this is not a Brightwater save');
+      await DB.put('auto',{blob:await pack(S),meta:{savedAt:S.savedAt,day:Math.floor(S.time/1440)+1,time:C.fmt(S.time),pop:S.pop,size:f.size}});
+      msg('Loaded. Opening it…');Saves.lastTime=C.time;location.replace(location.pathname)}
+    catch(err){msg('Could not load that file: '+String(err.message||err).slice(0,100))}};
+  let sure=false;
+  $('newCity').onclick=async()=>{if(!sure){sure=true;$('newCity').textContent='Yes, replace my city';msg('Your current city will be deleted. Save it to a file first if you want to keep it.');return}
+    store.set('pop',popSel.value);await Saves.clear();Saves.lastTime=C.time;location.replace(location.pathname+'?new=1&pop='+popSel.value)};
 }
 return C;
 })();
