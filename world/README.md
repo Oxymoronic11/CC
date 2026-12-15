@@ -2,17 +2,39 @@
 
 A tiny simulated village that keeps living whether you watch or not. Six villagers have their own homes, jobs, needs and memories. They wake up, go to work, get hungry, eat, get lonely, gossip with each other and go to bed. You walk around as a traveler and can talk to any of them.
 
-Open `index.html` in a browser. There's no install and no build step.
+Open `index.html` in a browser, keeping all the `.js` files next to it. There's no install and no build step.
 
 ## What's simulated
 
-- **Needs.** Every villager gets hungry, tired and lonely over time. Bars in the side panel show how full, rested and social they are.
-- **Daily routines.** Each villager has a job, working hours and a bedtime. Bea bakes at dawn, Tomas runs the tavern until midnight, Fern farms, Gus works the forge, Mira teaches and Pip fishes. Sunday is a rest day.
-- **Decisions.** When a villager finishes what they're doing, they choose what to do next from their needs, the time, the weather and how much money they have. They might sleep, eat at the tavern or bakery (which costs coins), work, find company or relax at a favourite spot.
-- **Memory.** Villagers remember what they did, what they saw and who told them what. Click a villager to read their memories.
-- **Gossip.** When two villagers meet, they chat and pass on news. Whatever you tell one villager can spread through the whole village.
-- **World events.** Every day something happens: a caravan arrives, a goat escapes, a bard plays at the tavern. Only the villagers nearby see it, and everyone else hears about it later. Some nights are Lantern Night in the square.
-- **Day, night and weather.** Rain sends people indoors. At night the windows of homes where someone is still awake are lit.
+- **Ten villagers.** Bea the baker, Tomas the tavern keeper, Fern the farmer, Gus the blacksmith, Mira the teacher, Pip the old sailor, Ida the healer, Wren the carpenter, and Wren's kids Milo and Tilly.
+- **Needs and routines.** Everyone gets hungry, tired and lonely. They work their own hours, the kids go to school, and Sunday is a rest day.
+- **A real economy** (`economy.js`).
+  - Fern harvests wheat and veg from a field that regrows, and Pip catches fish. They walk their goods to the bakery and the tavern and sell them.
+  - Bea turns wheat into bread, Tomas turns veg and fish into stew, and Gus forges tools from iron brought in by a supply cart.
+  - Prices rise when stock is scarce. Shops can run out, and when they do the news spreads as gossip.
+- **Moods and relationships** (`society.js`).
+  - Moods follow needs, weather, festivals and events.
+  - Grumpy villagers snap at each other, and arguments become gossip. Old friends can make up.
+- **Life dreams.** Each villager chases one:
+  - Bea's café tables
+  - Fern's new plough
+  - Gus's secret necklace for Mira
+  - Mira's school library
+  - Pip's legendary catfish
+  - Tomas's village feast
+  - Wren's playground
+  Each dream changes what that villager does, and finishing one changes the map.
+- **Inner lives** (`mind.js`).
+  - Each villager makes a plan every morning and reflects every night, building up beliefs that change their behaviour.
+  - Memories that matter (recent, important or on topic) are picked for the AI prompt.
+  - Villagers keep appointments, including ones you make with them ("meet me at the square at 5pm"). If you don't show up, they'll tell people.
+- **Health and family** (`people.js`). Colds spread through contact. Ida treats people at the clinic, and Milo and Tilly exaggerate every piece of gossip.
+- **Things you can do.** You can buy bread, stew, tools, veg and fish, and give gifts. You can help with work for coins or donate to someone's dream. People hear about your kindness, and about broken promises.
+- **World events, day and night, weather, Lantern Night.**
+
+## How the code is laid out
+
+`core.js` is the engine: map, clock, needs, walking, chat, the AI brain and drawing. The other four files are plug-in modules that hook into it. [MODULES.md](MODULES.md) describes the plug-in points, so you can add your own module.
 
 ## Where the words come from
 
