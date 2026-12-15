@@ -9,7 +9,7 @@ train.py - train the ~36M "stories" brain on your own computer.
 Every few minutes it checks itself on stories it never trained on, saves the best
 version to stories/out/model.pt, and writes a sample story to stories/out/samples.txt.
 """
-import argparse, csv, math, os, time
+import argparse, csv, math, os, shutil, time
 import numpy as np
 import torch
 from common import SimpleAdamW, SIZES, VARIANTS, HERE, pick_device, load_bins, get_batch, vocab_size, write, build_model
@@ -40,7 +40,7 @@ spec = getattr(model, "spec", {})
 if args.variant:
     print(f"Contestant '{args.variant}': {VARIANTS[args.variant]['about']}", flush=True)
 step, total, best, spent = 0, None, 1e9, 0.0
-ck = torch.load(CK, map_location="cpu") if args.resume and os.path.exists(CK) else None
+ck = torch.load(CK, map_location="cpu", weights_only=False) if args.resume and os.path.exists(CK) else None
 if ck:
     model.load_state_dict(ck["model"])
 # Move the model to the graphics card BEFORE making the optimizer. Some add-ons (DirectML) make
@@ -54,7 +54,8 @@ opt = SimpleAdamW(model.parameters(), lr=args.lr, weight_decay=0.1, betas=(0.9, 
 if ck:
     opt.load_state_dict(ck["opt"])  # moves its memory onto the same device as the weights
     step, total, best, spent = ck["step"], ck["total"], ck["best"], ck["spent"]
-    print(f"Resuming at step {step:,} of {total:,}", flush=True)
+    plan_text = f"{total:,}" if total else "? (still planning)"   # a very early save has no plan yet
+    print(f"Resuming at step {step:,} of {plan_text}", flush=True)
 
 active = model.active_params() if hasattr(model, "active_params") else model.num_params()
 print(f"Model: {model.num_params() / 1e6:.1f}M weights ({active / 1e6:.1f}M used per word) | stories: {len(train) / 1e6:,.0f}M word pieces "
@@ -81,10 +82,21 @@ def evaluate(n=40):
 
 
 def save_checkpoint():
-    torch.save({"model": {k: v.cpu() for k, v in model.state_dict().items()},
-                "opt": opt.state_dict(), "step": step, "total": total, "best": best,
-                "spent": spent + (time.time() - t0)}, CK + ".tmp")
-    os.replace(CK + ".tmp", CK)
+    """Save progress so a crash can resume. If saving fails (usually a full disk, or a cloud-sync
+    or antivirus program holding the file), warn and keep training instead of throwing the run away."""
+    try:
+        torch.save({"model": {k: v.cpu() for k, v in model.state_dict().items()},
+                    "opt": opt.state_dict(), "step": step, "total": total, "best": best,
+                    "spent": spent + (time.time() - t0)}, CK + ".tmp")
+        os.replace(CK + ".tmp", CK)
+    except (RuntimeError, OSError) as e:
+        free = shutil.disk_usage(OUT).free / 1e9
+        print(f"  ! Could not save the progress file ({str(e).splitlines()[0][:80]}). "
+              f"Free disk space: {free:.1f} GB. Training goes on; the next save will try again.", flush=True)
+        try:
+            os.remove(CK + ".tmp")
+        except OSError:
+            pass
 
 
 model.train()
@@ -159,4 +171,9 @@ json.dump({"run": args.run or "main", "variant": args.variant, "about": VARIANTS
            "pieces_read_M": round(step * args.batch * cfg.block_size / 1e6, 1),
            "weights_M": round(model.num_params() / 1e6, 2), "used_per_word_M": round(active / 1e6, 2), "device": dev_name},
           open(os.path.join(OUT, "result.json"), "w"), indent=1)
+# The run is done, so its progress file (weights + optimizer memory, ~0.4 GB) is no longer needed.
+# model.pt (the best brain) stays. This keeps a whole race from filling up the disk.
+for leftover in (CK, CK + ".tmp"):
+    if os.path.exists(leftover):
+        os.remove(leftover)
 print(f"Finished. Best unseen loss {best:.3f}. Try it: python chat.py" + (f" {args.run}" if args.run else ""), flush=True)
