@@ -680,7 +680,7 @@ document.getElementById('loadAI').onclick=async()=>{
   aiStatus.textContent='Loading the AI library…';
   try{
     const webllm=await import('https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.88/+esm');
-    const appConfig={...webllm.prebuiltAppConfig,cacheBackend:(window.isSecureContext&&'caches' in window)?'cache':'indexeddb'};
+    const appConfig={...webllm.prebuiltAppConfig,cacheBackend:(location.protocol!=='file:'&&window.isSecureContext&&'caches' in window)?'cache':'indexeddb'};
     Brain.engine=await webllm.CreateMLCEngine(modelSel.value,{appConfig,initProgressCallback:p=>{aiStatus.textContent=`${Math.round((p.progress||0)*100)}% · ${p.text||''}`.slice(0,140)}});
     aiStatus.textContent='The AI is awake. Villagers now speak with it.';setMode('webllm');store.set('model',modelSel.value);log('<b>The villagers’ tiny AI brain woke up.</b>');
   }catch(e){console.error(e);Brain.engine=null;setMode('webllm');
