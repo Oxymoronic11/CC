@@ -6,7 +6,7 @@ This is a real experiment: we don't know the answer yet. Write your guesses down
 
 ## The contestants
 
-All five read the same stories, use the same word pieces and train for the same time. Each one changes **one** thing compared with `base36`.
+All six read the same stories, use the same word pieces and train for the same time. Each one changes **one** thing compared with `base36`.
 
 | Contestant | Weights | Used per word | The idea | What it tests |
 |---|---|---|---|---|
@@ -15,10 +15,13 @@ All five read the same stories, use the same word pieces and train for the same 
 | `loop18` | 18.5M | 18.5M | **4 layers, each used twice**, plus a shared dictionary. Same thinking per word as base36, half the weights. | Do weights need to be unique, or can a brain re-use its own circuits? |
 | `wake` | 27.4M | 12.0M | **Wake-up groups.** Each layer's neurons are split into 4 groups, and each word wakes just 1 (researchers call this a *mixture of experts*). | Can you store lots of knowledge but only use a bit at a time? |
 | `sticky` | 27.4M | 12.0M | **Our own twist:** wake-up groups with a leaky **charge**, borrowed from the spiking brain. A group that fired for recent words is easier to wake again, the way a spiking neuron's voltage builds up and slowly leaks. How leaky and how strong the charge is are learned during training. | Does remembering recent choices help a story stay on topic? Comparing `sticky` with `wake` isolates exactly this one idea. |
+| `coach` | 17.1M (+ a count table) | 17.1M | **A counting coach.** Before training, the computer counts which word piece follows which across all the stories. Those counts are added to every guess, so the brain only has to learn what counting misses. Researchers call this *residual learning with an n-gram model* (2022), so it's a known idea, not ours. | Same brain as `small18`, so `coach` vs `small18` isolates the coach. On the small Shakespeare letter brain it tied (1.531 vs 1.53), but with 4,096 word pieces the counts know much more, so it may help here. |
 
 **Is `sticky` new?** Mixtures of experts are well known. Letting the choice of group carry a learned, leaky memory from the previous words is our own design. We haven't checked whether someone has tried exactly this before, so call it "our idea", not "a world first", unless a proper search says otherwise.
 
 ## Run it
+
+Already ran the first five? Run just the new one with `python race.py --only coach`. The first time, it spends about a minute counting word-piece pairs and saves the counts to `data\bigram.npy` (32 MB), so it doesn't have to count again.
 
 From `llm\stories` (with `venv\Scripts\activate` first):
 
@@ -26,7 +29,7 @@ From `llm\stories` (with `venv\Scripts\activate` first):
 python race.py
 ```
 
-This runs all 5 contestants for 1.2 hours each, about 6 hours in total, so leave it overnight. It's safe to stop with Ctrl+C. Run it again and it picks up where it left off.
+This runs all 6 contestants for 1.2 hours each, about 7 hours in total, so leave it overnight. It's safe to stop with Ctrl+C. Run it again and it picks up where it left off.
 
 When it's done:
 
@@ -36,7 +39,7 @@ python compare.py
 
 That prints a results table and saves a chart to `stories\out\race.html` (double-click it to open). Each contestant's stories are in `stories\out\<name>\samples.txt`, and you can chat with any of them with `python chat.py sticky` and so on.
 
-For a fairer race, give them more time each with `python race.py --hours 2`. That's 10 hours.
+For a fairer race, give them more time each with `python race.py --hours 2`. That's 12 hours.
 
 ## How to read the results
 
@@ -52,7 +55,7 @@ A good research note has:
 
 1. **Question:** the one-line question above.
 2. **Prediction:** your guesses, written before running.
-3. **Method:** 5 contestants, same data, same time each, on an RX 6700 XT.
+3. **Method:** 6 contestants, same data, same time each, on an RX 6700 XT.
 4. **Results:** the table and the chart.
 5. **What surprised you, and what you'd test next.** For example: run the winner for longer, try more groups, or try sticky groups with a stronger leak.
 

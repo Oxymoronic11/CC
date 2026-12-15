@@ -10,8 +10,13 @@ Every variant uses the same attention and training. What changes:
           leaky "charge". Groups that fired for recent words are easier to wake again, the way a
           spiking neuron's voltage builds up. The idea: a story stays on one topic, so the same
           group should keep handling it, instead of every word starting from scratch.
+  coach - a "counting coach": before training, count which word piece follows which in the
+          training stories. Those counts are added to every guess, so the brain only has to learn
+          what counting misses. Costs no training; the table is built once and cached.
 """
 import math
+import os
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -90,6 +95,29 @@ class WakeGroups(nn.Module):
         return (y * gf).view(B, T, C)
 
 
+def bigram_table(vocab, smooth=10.0):
+    """log P(next piece | this piece), counted over all of train.bin. Cached in data/bigram.npy."""
+    from common import DATA
+    path = os.path.join(DATA, "bigram.npy")
+    if os.path.exists(path):
+        t = np.load(path)
+        if t.shape == (vocab, vocab):
+            return torch.from_numpy(t.astype(np.float32))
+    print("Counting which word piece follows which (once, about a minute)...", flush=True)
+    data = np.memmap(os.path.join(DATA, "train.bin"), dtype=np.uint16, mode="r")
+    cnt = np.zeros(vocab * vocab, np.int64)
+    step = 50_000_000
+    for s in range(0, len(data) - 1, step):
+        a = data[s:s + step + 1].astype(np.int64)
+        cnt += np.bincount(a[:-1] * vocab + a[1:], minlength=vocab * vocab)
+    cnt = cnt.reshape(vocab, vocab).astype(np.float64)
+    uni = (cnt.sum(0) + 1) / (cnt.sum() + vocab)                        # how common each piece is overall
+    p = (cnt + smooth * uni) / (cnt.sum(1, keepdims=True) + smooth)     # rare pairs lean on overall counts
+    t = np.log(p).astype(np.float16)
+    np.save(path, t)
+    return torch.from_numpy(t.astype(np.float32))
+
+
 class Block(nn.Module):
     def __init__(self, cfg, spec):
         super().__init__()
@@ -122,6 +150,9 @@ class ResearchGPT(nn.Module):
                     nn.init.zeros_(m.bias)
         if spec.get("tie"):
             self.head.weight = self.token_emb.weight   # one shared dictionary
+        if spec.get("coach"):
+            # not saved in checkpoints (64 MB); rebuilt from data/bigram.npy when loading
+            self.register_buffer("bigram", bigram_table(cfg.vocab_size), persistent=False)
 
     def retie(self):
         """Re-link the shared dictionary. Call after model.to(device): some graphics-card add-ons
@@ -149,6 +180,8 @@ class ResearchGPT(nn.Module):
             for b in self.blocks:
                 x = b(x)
         logits = self.head(self.ln_f(x))
+        if self.spec.get("coach"):
+            logits = logits + self.bigram.index_select(0, idx.reshape(-1)).view(B, T, -1)
         loss = None
         if targets is not None:
             loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1))

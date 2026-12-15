@@ -1,9 +1,10 @@
 """
 race.py - the "do more with less" research race. Trains each contestant for the same time.
 
-    python race.py                         # all 5 contestants, 1.2 hours each (~6 hours total)
-    python race.py --hours 2               # longer, fairer runs (~10 hours)
+    python race.py                         # all 6 contestants, 1.2 hours each (~7 hours total)
+    python race.py --hours 2               # longer, fairer runs (~12 hours)
     python race.py --only sticky wake      # just some contestants
+    python race.py --only coach            # just the counting coach (added later)
 
 Safe to stop (Ctrl+C) and run again: finished contestants are skipped and an
 unfinished one carries on where it stopped. Then: python compare.py
@@ -11,7 +12,7 @@ unfinished one carries on where it stopped. Then: python compare.py
 import argparse, os, subprocess, sys, time
 from common import VARIANTS, HERE
 
-RACE = ["base36", "small18", "loop18", "wake", "sticky"]
+RACE = ["base36", "small18", "loop18", "wake", "sticky", "coach"]
 ap = argparse.ArgumentParser()
 ap.add_argument("--hours", type=float, default=1.2, help="training time for EACH contestant")
 ap.add_argument("--only", nargs="+", choices=list(VARIANTS), help="run only these contestants")
