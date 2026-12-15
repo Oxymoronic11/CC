@@ -40,6 +40,7 @@ spec = getattr(model, "spec", {})
 if args.variant:
     print(f"Contestant '{args.variant}': {VARIANTS[args.variant]['about']}", flush=True)
 step, total, best, spent = 0, None, 1e9, 0.0
+train_sec = 0.0  # time spent on training steps only (the race clock)
 ck = torch.load(CK, map_location="cpu", weights_only=False) if args.resume and os.path.exists(CK) else None
 if ck:
     model.load_state_dict(ck["model"])
@@ -54,8 +55,9 @@ opt = SimpleAdamW(model.parameters(), lr=args.lr, weight_decay=0.1, betas=(0.9, 
 if ck:
     opt.load_state_dict(ck["opt"])  # moves its memory onto the same device as the weights
     step, total, best, spent = ck["step"], ck["total"], ck["best"], ck["spent"]
-    plan_text = f"{total:,}" if total else "? (still planning)"   # a very early save has no plan yet
-    print(f"Resuming at step {step:,} of {plan_text}", flush=True)
+    # Older progress files have no race clock: estimate it from the wall-clock time (~7% went to checks).
+    train_sec = ck.get("train_sec", spent * 0.93)
+    print(f"Resuming at step {step:,} ({train_sec / 60:,.0f} of {args.hours * 60:,.0f} training minutes done)", flush=True)
 
 active = model.active_params() if hasattr(model, "active_params") else model.num_params()
 print(f"Model: {model.num_params() / 1e6:.1f}M weights ({active / 1e6:.1f}M used per word) | stories: {len(train) / 1e6:,.0f}M word pieces "
@@ -90,7 +92,7 @@ def save_checkpoint():
         buf = io.BytesIO()
         torch.save({"model": {k: v.cpu() for k, v in model.state_dict().items()},
                     "opt": opt.state_dict(), "step": step, "total": total, "best": best,
-                    "spent": spent + (time.time() - t0)}, buf)
+                    "spent": spent + (time.time() - t0), "train_sec": train_sec}, buf)
         for attempt in range(3):
             try:
                 with open(CK + ".tmp", "wb") as f:
@@ -114,22 +116,21 @@ def save_checkpoint():
 model.train()
 t0 = time.time()
 last_eval = time.time() if step else 0
-times = []
+budget = args.hours * 3600
 first_step = step
+if not step:
+    print(f"Training for {args.hours * 60:,.0f} minutes by the clock (progress checks don't count), "
+          f"so fast and slow brains get exactly the same time.", flush=True)
 while True:
-    # On a fresh start, time the first 30 steps, then plan how many steps fit in --hours.
-    if total is None and len(times) == 30:
-        sec = float(np.median(times))
-        total = max(100, int(args.hours * 3600 * 0.93 / sec))  # ~7% kept for progress checks
-        print(f"About {sec:.2f} s per step, so planning {total:,} steps "
-              f"(about {total * args.batch * cfg.block_size / 1e6:,.0f}M word pieces read).", flush=True)
-    plan = total or 10 ** 9
+    # The race clock: the learning rate follows how much of the training TIME is used up, not a
+    # step count. A brain that slows down halfway still stops on time and still gets its calm-down.
+    progress = min(1.0, train_sec / budget)
     lr = args.lr * min(1.0, (step + 1) / 200)  # gentle warm-up for the first 200 steps
-    lr = max(lr * 0.5 * (1 + math.cos(math.pi * min(step, plan) / plan)), args.lr * 0.1) if step >= 200 else lr
+    lr = max(lr * 0.5 * (1 + math.cos(math.pi * progress)), args.lr * 0.1) if step >= 200 else lr
     for g in opt.param_groups:
         g["lr"] = lr
 
-    done = (total is not None and step >= total) or (args.max_steps and step >= args.max_steps)
+    done = progress >= 1.0 or (args.max_steps and step >= args.max_steps)
     if done or time.time() - last_eval > args.eval_minutes * 60:
         L = evaluate()
         mins = (spent + time.time() - t0) / 60
@@ -143,9 +144,7 @@ while True:
         save_checkpoint()
         log.writerow([step, round(mins, 1), round(L["train"], 4), round(L["valid"], 4), lr,
                       round(step * args.batch * cfg.block_size / 1e6, 1)]); logf.flush()
-        left = ""
-        if total and step:
-            left = f" | about {(total - step) * (time.time() - t0) / max(1, step - first_step) / 60:,.0f} min left"
+        left = f" | {max(0.0, budget - train_sec) / 60:,.0f} training min left" if step else ""
         print(f"step {step:6,} | train {L['train']:.3f} | unseen {L['valid']:.3f} | {mins:6.1f} min{left}{note}"
               + (model.wake_stats() if hasattr(model, "wake_stats") else ""), flush=True)
         sample = write(model, tok, "Once upon a time", device, n=120)
@@ -164,9 +163,8 @@ while True:
     (loss + 0.01 * aux if aux is not None else loss).backward()
     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, foreach=False)
     opt.step()
-    if total is None:
-        loss.item()  # wait for the card to finish so the timing is real
-        times.append(time.time() - ts)
+    loss.item()  # wait for the card to finish, so the clock measures real work
+    train_sec += time.time() - ts
     step += 1
     if step == first_step + 300:
         start_loss = math.log(cfg.vocab_size)
@@ -179,7 +177,7 @@ while True:
 
 import json
 json.dump({"run": args.run or "main", "variant": args.variant, "about": VARIANTS[args.variant]["about"] if args.variant else "",
-           "best_unseen_loss": round(best, 4), "steps": step, "minutes": round((spent + time.time() - t0) / 60, 1),
+           "best_unseen_loss": round(best, 4), "steps": step, "minutes": round((spent + time.time() - t0) / 60, 1), "train_minutes": round(train_sec / 60, 1),
            "pieces_read_M": round(step * args.batch * cfg.block_size / 1e6, 1),
            "weights_M": round(model.num_params() / 1e6, 2), "used_per_word_M": round(active / 1e6, 2), "device": dev_name},
           open(os.path.join(OUT, "result.json"), "w"), indent=1)

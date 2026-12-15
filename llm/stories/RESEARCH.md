@@ -60,3 +60,25 @@ A good research note has:
 5. **What surprised you, and what you'd test next.** For example: run the winner for longer, try more groups, or try sticky groups with a stronger leak.
 
 One run per contestant is a first look. Real research repeats each run a few times, because luck (random starting weights) can move the loss a little. If two contestants finish within 0.03, re-run both before calling a winner.
+
+## Round 1 results and the final (Dec 15)
+
+| Contestant | Unseen loss | Minutes | Word pieces read |
+|---|---|---|---|
+| wake | 1.647 | 128 | 43M |
+| sticky | 1.767 | 116 | 32M |
+| loop18 | 1.782 | 70 | 27M |
+| small18 | 1.801 | 70 | 30M |
+| base36 | 1.803 | 70 | 25M |
+| coach | 2.292 | 70 | 14M |
+
+**Not a fair race for wake and sticky.** Their steps slowed down partway through. The number of steps had been fixed from the fast first 30 steps, so they ran far past 70 minutes.
+
+`train.py` now trains by the clock instead. The learning rate follows the share of training time used, and the run stops when the time is up. Progress checks don't count towards that time.
+
+**Findings:**
+- **small18 ties base36.** Half the weights do as well in the same time.
+- **sticky's charge didn't help.** At equal reading it was behind wake, and it was slower per step.
+- **coach was worse,** even per piece read.
+
+**The final:** base36, loop18 and wake, 3 hours each, all stopping at the same time. Run `python race.py --final`, then `python compare.py --tag final`. Results go in `out/final/`.

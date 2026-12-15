@@ -1,15 +1,22 @@
 """
-compare.py - results of the research race: a table here, and a chart in out/race.html.
+compare.py - results of the research race: a table here, and a chart in out/race.html (or out/<tag>/race.html).
 
-    python compare.py
+    python compare.py               # the first race
+    python compare.py --tag final   # the final (results in out/final/)
 """
-import csv, glob, html, json, os
+import argparse, csv, glob, html, json, os
 from common import HERE
 
+ap = argparse.ArgumentParser()
+ap.add_argument("--tag", default="")
+TAG = ap.parse_args().tag
+FOLDER = os.path.join(HERE, "out", TAG) if TAG else os.path.join(HERE, "out")
+
 runs = []
-for res in sorted(glob.glob(os.path.join(HERE, "out", "*", "result.json"))):
+for res in sorted(glob.glob(os.path.join(FOLDER, "*", "result.json"))):
     d = os.path.dirname(res)
     r = json.load(open(res))
+    r["run"] = r["run"].split("/")[-1]
     r["curve"] = [(float(x["minutes"]), float(x["valid_loss"])) for x in csv.DictReader(open(os.path.join(d, "log.csv")))]
     s = open(os.path.join(d, "samples.txt"), encoding="utf-8").read().strip().split("\n--- ")[-1] if os.path.exists(os.path.join(d, "samples.txt")) else ""
     r["sample"] = s.split("\n", 1)[1] if "\n" in s else s
@@ -58,5 +65,5 @@ page = f"""<!doctype html><meta charset="utf-8"><title>Do more with less: race r
 <h1>Do more with less: race results</h1><p>Every contestant trained for the same time on the same stories. Lower unseen loss = better.</p>
 {''.join(svg)}<table border="1" cellpadding="6" style="border-collapse:collapse;margin-top:16px">
 <tr><th>#</th><th>Contestant</th><th>Unseen loss</th><th>Weights</th><th>Used per word</th><th>Pieces read</th><th>Its last story</th></tr>{rows}</table></body>"""
-open(os.path.join(HERE, "out", "race.html"), "w", encoding="utf-8").write(page)
-print("\nChart saved: stories\\out\\race.html (double-click it to open in your browser)")
+open(os.path.join(FOLDER, "race.html"), "w", encoding="utf-8").write(page)
+print(f"\nChart saved: stories\\out\\{TAG + chr(92) if TAG else ''}race.html (double-click it to open in your browser)")
