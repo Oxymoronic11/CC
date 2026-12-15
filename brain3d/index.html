@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inside the stories brain: a 3D tour of 36.8 million weights</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<header id="top">
+  <div class="title">
+    <b>Inside the stories brain</b>
+    <span id="sub">a 3D model of the 36.8M-weight brain that writes children's stories</span>
+  </div>
+  <div class="topbtns">
+    <button id="tourBtn" class="accent">Take the tour</button>
+    <button id="aboutBtn">What am I looking at?</button>
+  </div>
+</header>
+
+<aside id="left" class="panel">
+  <h2>1. Give it a story to write</h2>
+  <textarea id="prompt" rows="3">Once upon a time, there was a little dog named Max. Max loved to</textarea>
+  <div class="row">
+    <button id="writeBtn" class="accent" disabled>Write</button>
+    <button id="pauseBtn" disabled>Pause</button>
+    <button id="stepBtn" disabled title="Feed exactly one more word piece">One word</button>
+  </div>
+  <label class="slider">Speed <input id="speed" type="range" min="0" max="100" value="45"><span id="speedLbl"></span></label>
+  <label class="slider" title="Low = safe, predictable words. High = surprising, wilder words.">Creativity <input id="temp" type="range" min="10" max="150" value="80"><span id="tempLbl"></span></label>
+  <label class="slider">Words to write <input id="nwords" type="range" min="10" max="200" value="80"><span id="nLbl"></span></label>
+  <div id="loadbox"><div id="loadbar"><i></i></div><span id="loadtxt">Loading…</span></div>
+
+  <h2>2. The story so far</h2>
+  <p class="hint">Each box is one <em>word piece</em>, the brain's unit of reading. Grey ones were your words; white ones it wrote. Click any box to see the brain exactly as it was at that moment.</p>
+  <div id="story"></div>
+</aside>
+
+<aside id="right" class="panel">
+  <div id="inspector">
+    <h2>Click anything in the tower</h2>
+    <p>Every glowing dot is one <b>thinking neuron</b>. The coloured balls around each floor are <b>attention heads</b>. Click either one, or a floor button below, to see what it does.</p>
+    <p class="hint">Drag to spin. Scroll to zoom. Right-drag to slide.</p>
+  </div>
+</aside>
+
+<footer id="bottom">
+  <div class="row floors" id="floorBtns"></div>
+  <div class="row">
+    <label class="chk"><input type="checkbox" id="optWires" checked> strongest wires</label>
+    <label class="chk"><input type="checkbox" id="optHoods" checked> neighbourhood colours</label>
+    <label class="chk"><input type="checkbox" id="optLabels" checked> labels</label>
+    <label class="chk"><input type="checkbox" id="optSpin"> slow spin</label>
+    <label class="slider small">Spread floors <input id="gap" type="range" min="8" max="40" value="18"></label>
+  </div>
+  <div id="stats"></div>
+</footer>
+
+<div id="tip"></div>
+
+<div id="tour" class="modal hidden">
+  <div class="card">
+    <div id="tourStep" class="stepno"></div>
+    <h2 id="tourTitle"></h2>
+    <div id="tourText"></div>
+    <div class="row end">
+      <button id="tourPrev">Back</button>
+      <button id="tourNext" class="accent">Next</button>
+      <button id="tourClose">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="about" class="modal hidden">
+  <div class="card wide">
+    <h2>What am I looking at?</h2>
+    <p>This is a real, working copy of the brain you trained on your PC. It reads word pieces one at a time and guesses the next one, again and again, and that is how it writes a story. Everything you see lighting up is calculated live in your browser from its actual 36.8 million weights.</p>
+    <div class="legend">
+      <div><span class="sw" style="background:#58c4ff"></span><b>Bottom plate (24 × 24 dots):</b> the word piece being read, turned into 576 numbers by looking it up in a dictionary.</div>
+      <div><span class="sw" style="background:#fff"></span><b>The white beam:</b> the "main road" (called the <em>residual stream</em>). The 576 numbers travel up it. Each floor reads the road and adds its own notes back onto it.</div>
+      <div><span class="sw" style="background:#ff9b5e"></span><b>Coloured balls (8 per floor):</b> attention heads. They look back at earlier words and copy useful facts forward, like "the dog is called Max".</div>
+      <div><span class="sw" style="background:#ffe08a"></span><b>The 48 × 48 dots on each floor:</b> 2,304 thinking neurons. A dot glows when the current word wakes it. Dots that tend to fire together were placed near each other, and the colours mark neighbourhoods.</div>
+      <div><span class="sw" style="background:#7ef0a0"></span><b>Lines between floors:</b> the strongest wires. Green ones excite the neuron above, red ones calm it.</div>
+      <div><span class="sw" style="background:#ffd45c"></span><b>Words at the top:</b> its best guesses for the next word piece, sized by how sure it is.</div>
+    </div>
+    <h3>Where the 36.8 million weights live</h3>
+    <div id="weightsBar"></div>
+    <div id="weightsList"></div>
+    <p class="hint">A weight is one number that was tuned during training. Each wire between two things is one weight. Only the dots (neurons) are drawn here, because 36.8 million lines would be a solid wall of light.</p>
+    <div class="row end"><button id="aboutClose" class="accent">Got it</button></div>
+  </div>
+</div>
+
+<div id="missing" class="modal hidden">
+  <div class="card wide">
+    <h2>The brain files aren't here yet</h2>
+    <p>This page needs three files made from your trained brain: <code>brain.bin</code>, <code>brain.json</code> and <code>atlas.json</code>. Make them on your PC with:</p>
+    <pre>cd llm\stories
+python export_web.py</pre>
+    <p>then put the three files from <code>llm\stories\out\web\</code> next to this page.</p>
+  </div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
