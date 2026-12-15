@@ -9,7 +9,7 @@ train.py - train the ~36M "stories" brain on your own computer.
 Every few minutes it checks itself on stories it never trained on, saves the best
 version to stories/out/model.pt, and writes a sample story to stories/out/samples.txt.
 """
-import argparse, csv, math, os, shutil, time
+import argparse, csv, io, math, os, shutil, time
 import numpy as np
 import torch
 from common import SimpleAdamW, SIZES, VARIANTS, HERE, pick_device, load_bins, get_batch, vocab_size, write, build_model
@@ -85,10 +85,22 @@ def save_checkpoint():
     """Save progress so a crash can resume. If saving fails (usually a full disk, or a cloud-sync
     or antivirus program holding the file), warn and keep training instead of throwing the run away."""
     try:
+        # Build the whole file in memory first, then write it to disk in one go (with a few retries).
+        # A long, piece-by-piece write is easy for cloud-sync or antivirus programs to interrupt.
+        buf = io.BytesIO()
         torch.save({"model": {k: v.cpu() for k, v in model.state_dict().items()},
                     "opt": opt.state_dict(), "step": step, "total": total, "best": best,
-                    "spent": spent + (time.time() - t0)}, CK + ".tmp")
-        os.replace(CK + ".tmp", CK)
+                    "spent": spent + (time.time() - t0)}, buf)
+        for attempt in range(3):
+            try:
+                with open(CK + ".tmp", "wb") as f:
+                    f.write(buf.getbuffer())
+                os.replace(CK + ".tmp", CK)
+                break
+            except OSError:
+                if attempt == 2:
+                    raise
+                time.sleep(5)
     except (RuntimeError, OSError) as e:
         free = shutil.disk_usage(OUT).free / 1e9
         print(f"  ! Could not save the progress file ({str(e).splitlines()[0][:80]}). "
