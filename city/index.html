@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brightwater city</title>
+<meta name="claude:search" content="A living modern city simulation with thousands of citizens who sleep, commute, work, shop, make friends, have children, age and die. Companies hire and go bust, people invent new ideas and start businesses, a simulated internet spreads posts, trends and news, and you can build new buildings. Zoomable top-down city map, like SimCity crossed with a life simulator; you can talk to any citizen.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE: calm, modern, a city control room you can wander into.
+IDEA: a transit map / city dashboard: the living map is the hero, the side panel is the readout.
+PICTURE: the zoomable city with thousands of moving dots and cars.
+COLOUR and TYPE: slate housing, map greens and greys, one signal yellow accent; Space Grotesk titles, Inter body.
+LAYOUT: top bar (clock, speed, key numbers), map left, tabbed panel right; stacks under 900px.
+*/
+:root{color-scheme:light dark;--bg:light-dark(#e8ecef,#0f1418);--panel:light-dark(#fff,#171e24);--ink:light-dark(#18212a,#e6edf2);--mute:light-dark(#5f6b76,#94a3b0);
+--line:light-dark(#d4dbe1,#27323b);--acc:#ffc93c;--chip:light-dark(#eef2f5,#1f2830);--link:light-dark(#1f5fbf,#8ab8ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:'Space Grotesk',Inter,sans-serif;margin:0;line-height:1.15}
+h1{font-size:26px}h2{font-size:20px;margin-bottom:4px}h3{font-size:15px;margin:14px 0 6px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:10px max(1.5vw,12px);background:#121a21;color:#eef3f6}
+header .sub{color:#9fb0bd;font-size:13px}
+.clock{font-family:'Space Grotesk',sans-serif;font-size:17px;white-space:nowrap}
+#chips{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:#c9d5dd}#chips b{color:#fff;font-size:15px}
+.speed{display:flex;gap:4px;margin-left:auto}
+button{font:inherit;font-weight:600;border:0;border-radius:9px;padding:7px 11px;min-height:38px;cursor:pointer;background:var(--chip);color:var(--ink)}
+header button{background:#24313c;color:#eef3f6}
+button.on,header button.on{background:var(--acc);color:#1a1600}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.chip{border-radius:999px;font-size:13px;min-height:0;padding:6px 12px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:12px;padding:12px max(1.5vw,12px);height:calc(100vh - 64px);min-height:560px}
+.mapwrap{position:relative;border-radius:14px;overflow:hidden;background:#4f97c9;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+#map{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+.legend{position:absolute;left:10px;bottom:10px;display:flex;flex-wrap:wrap;gap:4px 10px;background:rgba(14,20,26,.78);color:#e6edf2;font-size:12px;padding:6px 10px;border-radius:10px;max-width:calc(100% - 20px)}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px;vertical-align:-1px}
+.side{display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+#tabs{display:flex;flex-wrap:wrap;gap:4px;padding:8px;border-bottom:1px solid var(--line)}
+.tab{background:transparent;min-height:34px;padding:6px 10px}.tab.on{background:var(--acc);color:#1a1600}
+#panel{padding:12px 14px;overflow-y:auto;flex:1}
+#panel p{margin:6px 0}
+a{color:var(--link);text-decoration:none}a:hover{text-decoration:underline}
+.muted{color:var(--mute);font-size:13px}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.bars{display:grid;gap:4px;margin:8px 0}
+.bl{display:grid;grid-template-columns:5em minmax(0,1fr) 2.6em;gap:8px;align-items:center;font-size:13px}.bl span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:4px 0 8px}
+.kpis div{background:var(--chip);border-radius:10px;padding:8px 10px}.kpis b{display:block;font-family:'Space Grotesk',sans-serif;font-size:22px}.kpis span{font-size:12px;color:var(--mute)}
+.spark{width:100%;height:44px;display:block}
+.log{font-size:13px;display:flex;flex-direction:column;gap:4px}.log span{color:var(--mute);margin-right:6px;white-space:nowrap;font-size:12px}
+.feed{display:flex;flex-direction:column;gap:8px}
+.post{border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:14px}
+.dlg{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+.lines{max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.ln{padding:7px 11px;border-radius:12px;max-width:88%;background:var(--chip)}.ln.me{align-self:flex-end;background:#2f6fd0;color:#fff}
+form{display:flex;gap:6px}
+input,select{font:inherit;font-size:16px;padding:8px 10px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--ink);min-height:40px;flex:1;width:100%}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
+dialog{border:0;border-radius:14px;padding:18px;max-width:520px;background:var(--panel);color:var(--ink)}dialog::backdrop{background:rgba(0,0,0,.5)}
+.chip.warn{background:#a33;color:#fff}
+.opt{display:flex;gap:8px;margin:10px 0 4px}.opt input{width:auto;min-height:0;flex:none;margin-top:4px}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr);height:auto}.mapwrap{height:62vh}.side{max-height:80vh}.speed{margin-left:0}}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Brightwater</h1><div class="sub">A city of thousands, living on its own</div></div>
+  <div class="clock" id="clock">Loading the city…</div>
+  <div id="chips"></div>
+  <div class="speed" id="speed"><button data-s="0">Pause</button><button data-s="2" class="on">1×</button><button data-s="10">5×</button><button data-s="40">20×</button><button data-s="120">60×</button></div>
+  <button class="chip" id="brainChip">Words: phrasebook</button>
+  <button class="chip" id="saveChip">Save</button>
+</header>
+<main>
+  <div class="mapwrap"><canvas id="map" aria-label="Map of Brightwater"></canvas>
+    <div class="legend"><span><i style="background:#3e7bd6"></i>to work</span><span><i style="background:#f2b33d"></i>school</span><span><i style="background:#e2603e"></i>food</span><span><i style="background:#9a5fd0"></i>fun</span><span><i style="background:#d0569a"></i>friends</span><span><i style="background:#4a9a6a"></i>home</span><span>Drag to move · scroll or pinch to zoom · click anyone</span></div>
+  </div>
+  <section class="side"><nav id="tabs"></nav><div id="panel"></div></section>
+</main>
+<dialog id="brainBox">
+  <h2>What powers their words</h2>
+  <p class="muted">What citizens <b>do</b> comes from their needs, jobs and plans. What they <b>say</b> comes from the brain you pick.</p>
+  <label class="opt"><input type="radio" name="brain" value="rules" checked><span><b>Built-in phrasebook.</b> Instant, works everywhere.</span></label>
+  <label class="opt"><input type="radio" name="brain" value="webllm"><span><b>Tiny AI in your browser.</b> Downloads once, runs on your graphics card (Chrome or Edge on a computer).</span></label>
+  <div class="row"><select id="model" aria-label="Model"><option value="Qwen2.5-0.5B-Instruct-q4f16_1-MLC">Qwen 2.5, 0.5B</option><option value="SmolLM2-360M-Instruct-q4f16_1-MLC">SmolLM2, 360M</option><option value="Llama-3.2-1B-Instruct-q4f16_1-MLC">Llama 3.2, 1B</option></select><button id="loadAI">Wake the AI</button></div>
+  <div class="muted" id="aiStatus"></div>
+  <label class="opt"><input type="radio" name="brain" value="endpoint"><span><b>My own model server</b> (OpenAI chat format).</span></label>
+  <input type="url" id="epUrl" placeholder="http://localhost:8000/v1/chat/completions" aria-label="Server address"><div class="muted" id="epStatus"></div>
+  
+  <p class="muted">Changing the size restarts the city.</p>
+  <div class="row"><button id="brainClose">Close</button></div>
+</dialog>
+<dialog id="saveBox">
+  <h2>Your city</h2>
+  <p id="saveInfo" class="muted"></p>
+  <div class="row"><button id="saveNow">Save now</button><button id="saveExport">Save to a file</button><button id="saveImport">Load from a file</button><input type="file" id="saveFile" accept=".json,application/json" hidden></div>
+  <p id="saveMsg" class="muted" aria-live="polite"></p>
+  <h3>Start a new city</h3>
+  <p class="muted">This replaces the city you have now. Save it to a file first if you want to keep it.</p>
+  <div class="row"><select id="popSel" aria-label="Starting population"><option value="1000">1,000 people</option><option value="3000">3,000 people</option><option value="6000">6,000 people</option><option value="10000">10,000 people</option></select><button id="newCity">Start a new city</button></div>
+  <div class="row"><button id="saveClose">Close</button></div>
+</dialog>
+
+<script src="engine.js"></script>
+<script src="economy.js"></script>
+<script src="build.js"></script>
+<script src="net.js"></script>
+<script src="ideas.js"></script>
+<script src="lives.js"></script>
+<script>City.start();</script>
+</body>
+</html>

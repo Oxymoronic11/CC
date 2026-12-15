@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Oakhollow village</title>
+<meta name="claude:search" content="A living village simulation you can walk around in. Ten villagers, including a family with two kids and a healer, follow routines driven by hunger, sleep, work, mood and health; they trade wheat, bread, fish and stew, chase life dreams, make plans each morning, reflect each night, gossip, argue, catch colds and keep appointments with you. Their words can come from a small language model in the browser. Top-down pixel town life sim, like a Stardew-style village sandbox.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600&family=Nunito:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+/*
+VOICE: warm, cosy, a little playful; a village you peek into.
+IDEA: a toy diorama town under a lamp; the page is the box it sits in.
+PICTURE: the living map itself, large, with people walking, talking and sleeping.
+COLOUR and TYPE: deep evergreen housing, grass-green map, lamp-yellow accent; Fredoka titles, Nunito body.
+LAYOUT: top bar with clock and speed, map left, village panel right; stacks below 900px.
+*/
+:root{color-scheme:light dark;
+--bg:light-dark(#dfe8d6,#121c17);--panel:light-dark(#ffffff,#1b2821);--ink:light-dark(#1d2a22,#eaf2e4);
+--mute:light-dark(#5d6d62,#9fb3a5);--line:light-dark(#c9d6c1,#2c3d33);--acc:#f2b33d;--acc2:light-dark(#2f6b4a,#7fd0a0);--chip:light-dark(#eef3ea,#24342b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Nunito,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:Fredoka,Nunito,sans-serif;font-weight:600;margin:0;line-height:1.1}
+h1{font-size:32px}h2{font-size:18px;margin-bottom:8px}
+header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;padding:14px max(2vw,12px);background:#1f3a2c;color:#f4f1e4}
+header p{margin:0;color:#c5d8c8;font-size:14px}
+.clock{font-family:Fredoka,sans-serif;font-size:20px;margin-left:auto;white-space:nowrap}
+.speed{display:flex;gap:4px}
+button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:8px 12px;min-height:40px;cursor:pointer;background:var(--chip);color:var(--ink)}
+header button{background:#2d5240;color:#f4f1e4}
+button.on,header button.on{background:var(--acc);color:#1d1a10}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.chip{font-size:13px;padding:6px 10px;border-radius:999px;background:#2d5240;color:#f4f1e4;min-height:0}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;padding:16px max(2vw,12px);max-width:1600px;margin:0 auto}
+.stage{display:flex;flex-direction:column;gap:10px}
+.mapwrap{position:relative;border-radius:16px;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,.25);background:#7fb35a;line-height:0}
+canvas{width:100%;height:auto;display:block;touch-action:manipulation;cursor:pointer}
+.hint{display:flex;flex-wrap:wrap;gap:8px;align-items:center;min-height:44px;font-size:15px;color:var(--mute)}
+.hint button{background:var(--acc);color:#1d1a10}
+.dlg{display:none;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px}
+.dlg.open{display:block}
+.dlg-h{display:flex;gap:10px;align-items:center;margin-bottom:8px}
+.dlg-h .who{font-family:Fredoka,sans-serif;font-size:20px}
+.dlg-h .doing{color:var(--mute);font-size:14px}
+.dlg-h button{margin-left:auto}
+.lines{max-height:220px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+.ln{padding:8px 12px;border-radius:12px;max-width:85%;background:var(--chip)}
+.ln.me{align-self:flex-end;background:var(--acc2);color:light-dark(#fff,#10241a)}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}.acts:empty{display:none}.acts button{font-size:14px;min-height:36px;padding:6px 10px}.acts button:disabled{opacity:.45;cursor:default}
+h3{font-family:Fredoka,Nunito,sans-serif;font-weight:600;font-size:16px;margin:12px 0 4px}
+.you{margin-left:auto;font-weight:700;color:var(--ink)}
+#cards{display:flex;flex-direction:column;gap:14px}
+.ln.typing{color:var(--mute);font-style:italic}
+form{display:flex;gap:8px}
+input[type=text],input[type=url],select{font:inherit;font-size:16px;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);min-height:44px;flex:1}
+aside{display:flex;flex-direction:column;gap:14px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px}
+.res{display:grid;gap:6px}
+.r{display:grid;grid-template-columns:14px minmax(0,1fr);gap:4px 10px;align-items:center;padding:8px;border-radius:10px;cursor:pointer;background:transparent;text-align:left;font-weight:400;min-height:0}
+.r:hover,.r.sel{background:var(--chip)}
+.dot{width:14px;height:14px;border-radius:50%}
+.r b{font-weight:700}.r small{grid-column:2;color:var(--mute);font-size:13px;line-height:1.3}
+.bars{display:grid;grid-template-columns:5.5em minmax(0,1fr) 2.5em;gap:4px 8px;align-items:center;font-size:13px;margin:8px 0}
+.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%}
+.thought{font-style:italic;color:var(--mute);margin:6px 0}
+.mem{list-style:none;margin:6px 0 0;padding:0;font-size:13px;max-height:200px;overflow-y:auto}
+.mem li{padding:5px 0;border-top:1px solid var(--line)}
+.mem li span{color:var(--mute);margin-right:6px;white-space:nowrap}
+.log{font-size:13px;max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:4px}
+.log div span{color:var(--mute);margin-right:6px;white-space:nowrap}
+.muted{color:var(--mute);font-size:14px}
+details summary{cursor:pointer;font-family:Fredoka,sans-serif;font-size:18px}
+.opt{display:flex;gap:8px;align-items:flex-start;margin:10px 0 4px;font-size:15px}
+.opt input{margin-top:5px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 0 24px}
+.status{font-size:13px;color:var(--mute);margin:6px 0 0 24px;min-height:1em}
+.keys{font-size:13px;color:var(--mute)}
+kbd{font:12px Nunito;background:var(--chip);border:1px solid var(--line);border-radius:4px;padding:1px 5px}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}.clock{margin-left:0}}
+@media(max-width:600px){h1{font-size:26px}header{gap:8px 12px}}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Oakhollow</h1><p>A tiny village that keeps living whether you watch or not.</p></div>
+  <div class="clock" id="clock">Monday 6:40 AM</div>
+  <div class="speed" id="speed">
+    <button data-s="0" aria-label="Pause">Pause</button><button data-s="2.5" class="on">1×</button><button data-s="12">5×</button><button data-s="50">20×</button>
+  </div>
+  <button class="chip" id="brainChip" title="Change what powers the villagers' words">Words: phrasebook</button>
+</header>
+<main>
+  <section class="stage">
+    <div class="mapwrap"><canvas id="map" aria-label="Map of Oakhollow village"></canvas></div>
+    <div class="hint" id="hint"><span>Walk with <kbd>WASD</kbd> or arrow keys, or tap the map. Walk up to someone and press <kbd>E</kbd> to talk.</span></div>
+    <div class="dlg" id="dlg" aria-live="polite">
+      <div class="dlg-h"><span class="dot" id="dlgDot"></span><div><div class="who" id="dlgWho"></div><div class="doing" id="dlgDoing"></div></div><button id="dlgClose">Goodbye</button></div>
+      <div class="lines" id="lines"></div>
+      <div class="acts" id="dlgActs"></div>
+      <form id="say"><input type="text" id="sayIn" autocomplete="off" maxlength="200" placeholder="Say something… try “any news?” or “where is Gus?”"><button type="submit">Say</button></form>
+    </div>
+  </section>
+  <aside>
+    <div class="card"><h2>Villagers</h2><div class="res" id="res"></div></div>
+    <div class="card" id="insp"><h2 id="inName">Pick a villager</h2><div id="inBody" class="muted">Click someone on the map or in the list to see what they need, what they are thinking and what they remember.</div></div>
+    <div id="cards"></div>
+    <div class="card"><h2>Village log</h2><div class="log" id="log"></div></div>
+    <div class="card"><details id="brainBox"><summary>What powers their words</summary>
+      <p class="muted">What villagers <b>do</b> comes from their needs and routines. What they <b>say</b> comes from the brain you pick here.</p>
+      <label class="opt"><input type="radio" name="brain" value="rules" checked><span><b>Built-in phrasebook.</b> Instant, no download, works everywhere.</span></label>
+      <label class="opt"><input type="radio" name="brain" value="webllm"><span><b>Tiny AI in your browser.</b> A small language model downloads once (a few hundred MB) and runs on your graphics card. Needs Chrome or Edge on a computer.</span></label>
+      <div class="row"><select id="model" aria-label="Model">
+        <option value="Qwen2.5-0.5B-Instruct-q4f16_1-MLC">Qwen 2.5, 0.5B (best of the small ones)</option>
+        <option value="SmolLM2-360M-Instruct-q4f16_1-MLC">SmolLM2, 360M (smallest, fastest)</option>
+        <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC">Llama 3.2, 1B (smarter, bigger)</option>
+      </select><button id="loadAI">Wake the AI</button></div>
+      <div class="status" id="aiStatus"></div>
+      <label class="opt"><input type="radio" name="brain" value="endpoint"><span><b>My own model server.</b> Any server that speaks the OpenAI chat format, like your homemade LLM, Ollama or llama.cpp.</span></label>
+      <div class="row"><input type="url" id="epUrl" placeholder="http://localhost:8000/v1/chat/completions" aria-label="Server address"></div>
+      <div class="status" id="epStatus"></div>
+    </details></div>
+    <p class="keys">Keys: <kbd>WASD</kbd> walk · <kbd>E</kbd> talk · <kbd>Esc</kbd> leave a chat · <kbd>Space</kbd> pause</p>
+  </aside>
+</main>
+<script src="core.js"></script>
+<script src="economy.js"></script>
+<script src="society.js"></script>
+<script src="mind.js"></script>
+<script src="people.js"></script>
+<script>Sim.start();</script>
+</body>
+</html>
