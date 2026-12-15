@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spiking brain</title>
+<meta name="claude:search" content="An interactive lesson on spiking neurons: a leaky integrate-and-fire neuron you can play with, then a tiny Shakespeare language model whose 2,048 thinking neurons charge up and fire as it writes, shown as a live grid. A side-by-side test compares it with the same-sized normal model on text quality, test score and how many neurons do work.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Work+Sans:wght@400;500;600&family=IM+Fell+English&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a patient teacher in a neuroscience lab: playful, exact about the mechanism.
+   IDEA: an electrode recording on a lab monitor: voltage traces climbing to a dashed threshold and snapping back with a spike.
+   PICTURE: the one-neuron trace drawn large; then the whole brain as four glowing grids of 512 cells that charge and flash per letter.
+   COLOUR and TYPE: deep violet-black scope band, cyan for charge, hot coral for spikes, white pages for reading; Archivo for heads, Work Sans for text, IM Fell for Shakespeare.
+   LAYOUT: band with the neuron scope full width and its controls beside the code; brain grid beside the writing page; comparison in two equal columns; notes below. Stacks under 860px. */
+:root{color-scheme:light dark;
+  --bg:light-dark(#ffffff,#0f0d17);--ink:light-dark(#17141f,#ece9f4);--mute:light-dark(#625c70,#a39db3);
+  --scope:#16122a;--scope2:#221c3d;--grid:#2f2852;--cyan:#4fd8e6;--coral:#ff4d6d;--sink:#c9c2e6;
+  --acc:light-dark(#d0204a,#ff6f8a);--blue:light-dark(#0f7d8a,#4fd8e6);
+  --line:light-dark(#e3e0ea,#2c283a);--field:light-dark(#f7f6fa,#1a1724);--paper:light-dark(#ffffff,#15121e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Work Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font:800 clamp(34px,5vw,52px)/1.05 Archivo,system-ui,sans-serif;letter-spacing:-.02em;margin:0 0 10px;text-wrap:balance}
+h2{font:700 clamp(26px,3.2vw,38px)/1.08 Archivo,sans-serif;letter-spacing:-.02em;margin:0 0 10px;text-wrap:balance}
+h3{font:700 20px/1.2 Archivo,sans-serif;margin:0 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+a{color:var(--blue)}
+.scopeband{background:var(--scope);color:#ece9f4}
+.scopeband a{color:var(--cyan)}
+.toc{display:flex;flex-wrap:wrap;gap:6px 18px;margin:14px 0 22px;font-size:15px}
+.lede{font-size:17px;color:#d6d1e8}
+.two{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:clamp(18px,3vw,36px);align-items:start}
+.fig{position:relative;min-height:340px;background:linear-gradient(180deg,var(--scope2),var(--scope));border:1px solid var(--grid);border-radius:10px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font:13px "Work Sans",sans-serif}
+pre.code{background:#0c0a17;color:#e6e2f5;border:1px solid var(--grid);border-radius:10px;padding:14px 16px;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow-x:auto;margin:0 0 14px}
+pre.code .k{color:var(--coral)}pre.code .c{color:#8f88ad}
+.log{font:14px/1.6 ui-monospace,Menlo,monospace;background:#0c0a17;border:1px solid var(--grid);border-radius:10px;padding:10px 14px;max-height:220px;overflow:auto}
+.log .s{color:var(--coral);font-weight:700}
+.ctl{display:grid;grid-template-columns:7.5em minmax(0,1fr) 3.4em;gap:10px;align-items:center;margin:8px 0;font-size:15px}
+.ctl output{text-align:right;font-variant-numeric:tabular-nums}
+input[type=range]{width:100%;accent-color:var(--coral);height:32px}
+input[type=text],textarea{font:16px "Work Sans",sans-serif;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:8px;padding:9px 12px;width:100%}
+.scopeband input[type=text]{background:#0c0a17;color:#ece9f4;border-color:var(--grid)}
+button{font:600 16px "Work Sans",sans-serif;min-height:44px;padding:0 18px;border-radius:8px;border:1px solid var(--line);background:var(--field);color:var(--ink);cursor:pointer}
+button.go{background:var(--acc);border-color:var(--acc);color:#fff}
+.scopeband button{background:#241e42;border-color:var(--grid);color:#ece9f4}
+.scopeband button.go{background:var(--coral);border-color:var(--coral);color:#1a0610}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--cyan);outline-offset:2px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.label{display:block;font-size:14px;font-weight:600;color:var(--mute);margin:0 0 6px}
+.scopeband .label{color:#a39db3}
+.page{background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:clamp(16px,2.4vw,28px);min-height:300px;max-height:460px;overflow:auto;box-shadow:0 16px 36px -26px rgba(20,10,40,.5)}
+.page pre{margin:0;white-space:pre-wrap;word-break:break-word;font:19px/1.5 "IM Fell English",Georgia,serif}
+.prompt{color:var(--acc)}
+.empty{color:var(--mute);font-style:italic}
+.brain{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.layer{background:var(--scope);border:1px solid var(--grid);border-radius:8px;padding:8px;color:#d6d1e8;font-size:13px}
+.layer canvas{display:block;width:100%;aspect-ratio:2/1;image-rendering:pixelated;cursor:crosshair;border-radius:3px}
+.layer b{color:var(--coral);font-variant-numeric:tabular-nums}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:10px;margin:12px 0}
+.stat{background:var(--field);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.stat .v{font:800 clamp(24px,3vw,32px)/1.1 Archivo,sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+.stat .n{font-size:14px;color:var(--mute)}
+.mini{position:relative;height:120px;margin-top:10px;background:var(--scope);border:1px solid var(--grid);border-radius:8px}
+.mini>svg{position:absolute;inset:0;width:100%;height:100%}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(16px,2.4vw,28px)}
+.tag{display:inline-block;font-size:13px;font-weight:600;padding:2px 10px;border-radius:99px;background:var(--field);border:1px solid var(--line)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th{font-size:14px;color:var(--mute);font-weight:600}
+.chart{position:relative;height:300px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+.chart>svg{position:absolute;inset:0;width:100%;height:100%}
+.chart svg text{fill:var(--mute);paint-order:stroke;stroke:var(--paper);stroke-width:4px}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px 32px}
+.notes h3{margin-top:4px}
+footer{border-top:1px solid var(--line);color:var(--mute);font-size:14px}
+@media(max-width:860px){.two,.cols{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.ctl{grid-template-columns:6.4em minmax(0,1fr) 3em}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<section class="band scopeband" id="one">
+ <div class="wrap">
+  <h1>A spiking brain: neurons that charge up and fire</h1>
+  <p class="lede">Real brain cells don't pass smooth numbers around. They slowly fill with electric charge, and when the charge crosses a line they fire one sharp pulse (a <b>spike</b>) and go back to empty. Here is your little neuron from Python, live, and then a whole language model built out of them.</p>
+  <nav class="toc"><a href="#one">One neuron</a><a href="#brain">A brain of 2,048</a><a href="#vs">Spiking vs normal</a><a href="#how">How it was trained</a><a href="https://claude.ai/artifact/LxoiXryCoGHEs6qWiriN2E">Back to the main lesson ↗</a></nav>
+  <div class="two">
+   <div>
+    <div class="fig" id="scope" aria-label="Voltage of one neuron over time, with spikes"><svg id="scopeSvg"></svg></div>
+    <p style="margin-top:10px;font-size:15px;color:#d6d1e8">Cyan line: the neuron's voltage after each tick. Dashed line: the threshold. Coral bar: a spike, after which the voltage drops to zero. Grey bars: the input current that arrived on each tick.</p>
+   </div>
+   <div>
+<pre class="code">voltage = 0.0
+threshold = <span class="k" id="cTh">1.0</span>
+leak = <span class="k" id="cLk">0.9</span>  <span class="c"># charge slowly drains away</span>
+
+for t, input_current in enumerate(<span class="k" id="cIn">[0.3, 0.3, 0.3, 0.0, 0.5, 0.6]</span>):
+    voltage = voltage * leak + input_current
+    if voltage >= threshold:
+        print(f"t={t}: SPIKE!")
+        voltage = 0.0  <span class="c"># reset after firing</span>
+    else:
+        print(f"t={t}: voltage {voltage:.2f}")</pre>
+    <div class="ctl"><label for="lk">Leak</label><input type="range" id="lk" min="0.5" max="1" step="0.01" value="0.9"><output id="lkO">0.90</output></div>
+    <div class="ctl"><label for="th">Threshold</label><input type="range" id="th" min="0.3" max="2" step="0.05" value="1"><output id="thO">1.00</output></div>
+    <label class="label" for="ins">Input currents, one per tick</label>
+    <input type="text" id="ins" value="0.3, 0.3, 0.3, 0.0, 0.5, 0.6">
+    <div class="row"><button type="button" class="go" id="steady">Steady drip (0.15 × 30)</button><button type="button" id="burst">Bursts</button><button type="button" id="mine">Your example</button></div>
+    <div class="log" id="log" aria-live="polite"></div>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="brain">
+ <div class="wrap">
+  <h2>A brain of 2,048 of them, writing Shakespeare</h2>
+  <p>This is the same tiny model as on the main lesson (4 layers, 826K weights, trained on Shakespeare), except every "thinking" neuron is now one of the neurons above. There are 512 per layer. On each letter, every neuron gets some input current, leaks a little, and either fires or doesn't. Its charge carries over to the next letter, so "time" for these neurons is the text itself.</p>
+  <div class="two">
+   <div>
+    <label class="label" for="prompt">Start it off with</label>
+    <input type="text" id="prompt" value="ROMEO:">
+    <div class="row">
+     <button type="button" class="go" id="write">Write</button><button type="button" id="stepb">One letter</button><button type="button" id="stopb">Stop</button>
+     <label for="spd" style="font-size:14px;color:var(--mute);margin-left:6px">Speed</label><input type="range" id="spd" min="1" max="60" value="12" style="width:120px">
+    </div>
+    <div class="page"><pre id="out"><span class="empty" id="loading">Loading the spiking brain…</span></pre></div>
+    <div class="stats">
+     <div class="stat"><div class="v" id="sRate">–</div><div class="n">neurons fired on this letter</div></div>
+     <div class="stat"><div class="v" id="sAvg">–</div><div class="n">average so far</div></div>
+     <div class="stat"><div class="v" id="sOps">–</div><div class="n">of the normal model's multiplications, in the thinking layers' second half</div></div>
+    </div>
+   </div>
+   <div>
+    <div class="brain" id="grid"></div>
+    <p style="font-size:14px;color:var(--mute);margin-top:8px">Each square is one neuron. Darker to cyan = how full of charge it is. A coral flash = it fired on this letter. Click a square to follow that one neuron below.</p>
+    <div class="mini"><svg id="trace"></svg></div>
+    <p style="font-size:14px;color:var(--mute);margin:6px 0 0" id="traceNote">Following layer 1, neuron 0.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="vs" style="background:var(--field)">
+ <div class="wrap">
+  <h2 id="vsTitle">Spiking vs normal, same size and same lessons</h2>
+  <p id="vsLede">Both brains have the same shape and number of weights, read the same Shakespeare for the same number of steps, and were tested on the same text they never saw. The only difference is the thinking neurons: smooth numbers or spikes.</p>
+  <div class="scroll"><table id="score"><thead><tr><th>Brain</th><th class="num">Test loss</th><th class="num">Bits per letter</th><th class="num">Neurons active per letter</th><th class="num">Training time (both at once, 4-core CPU)</th></tr></thead><tbody></tbody></table></div>
+  <h3 style="margin-top:22px">Test loss at each training step (lower is better)</h3>
+  <div class="chart"><svg id="curve"></svg></div>
+  <div class="row" style="margin-top:20px"><label for="prompt2" class="label" style="margin:0">Same prompt for both</label></div>
+  <div class="row"><input type="text" id="prompt2" value="KING HENRY:" style="max-width:320px"><button type="button" class="go" id="both">Write with both</button></div>
+  <div class="cols">
+   <div><h3>Normal brain <span class="tag">smooth neurons</span></h3><div class="page"><pre id="outN"><span class="empty">Press Write with both.</span></pre></div></div>
+   <div><h3>Spiking brain <span class="tag">0 or 1 neurons</span></h3><div class="page"><pre id="outS"><span class="empty">Press Write with both.</span></pre></div></div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="how">
+ <div class="wrap">
+  <h2>How you train something that only says 0 or 1</h2>
+  <div class="notes">
+   <div><h3>The problem</h3><p>Training works by asking "if I nudge this weight a tiny bit, does the answer get a tiny bit better?" A spike is a cliff: just below the threshold it's 0, just above it's 1. Nudging a weight a tiny bit almost never changes anything, so the slope is zero and the model gets no hint which way to go.</p></div>
+   <div><h3>The trick: surrogate gradients</h3><p>While running forward, the neurons really spike (0 or 1). While learning backward, we pretend the cliff was a smooth hill that is steepest right at the threshold. That fake slope says "this neuron was close to firing, push it this way". It's a white lie, but it works.</p></div>
+   <div><h3>Why bother: energy</h3><p>A normal neuron's output gets multiplied by every weight it feeds. A spike is just 1, so "weight × 1" is simply "add the weight", and silent neurons cost nothing at all. On special neuromorphic chips (like Intel's Loihi) that can save a lot of power. A normal computer doesn't get that speed-up, which is why training here was slower.</p></div>
+   <div><h3>What's spiking here, honestly</h3><p>Only the thinking part (the 512-neuron layer in each block) spikes. Attention, which lets letters look back at earlier letters, is the normal kind. Fully spiking language models such as SpikeGPT also rebuild attention, a much bigger job. The code is in <code>llm/spiking/</code> in your repo.</p></div>
+  </div>
+ </div>
+</section>
+<footer class="band"><div class="wrap">Both brains run entirely in your browser. Numbers in the table come from the training runs that made these exact weights.</div></footer>
+
+<script src="engine.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/* ---------- 1. One neuron ---------- */
+function simulate(inputs, leak, th) {
+  let v = 0; const rows = [];
+  inputs.forEach((c, t) => { v = v * leak + c; const spk = v >= th; rows.push({ t, c, v, spk }); if (spk) v = 0; });
+  return rows;
+}
+function parseIns() { return $("ins").value.split(/[,\s]+/).map(Number).filter(x => Number.isFinite(x)).slice(0, 80); }
+function drawScope() {
+  const s = $("scopeSvg"), W = s.clientWidth, H = s.clientHeight;
+  const leak = +$("lk").value, th = +$("th").value, ins = parseIns();
+  $("lkO").textContent = leak.toFixed(2); $("thO").textContent = th.toFixed(2);
+  $("cLk").textContent = leak; $("cTh").textContent = th.toFixed(1); $("cIn").textContent = "[" + ins.join(", ") + "]";
+  const rows = simulate(ins, leak, th);
+  $("log").innerHTML = rows.map(r => r.spk ? `<div class="s">t=${r.t}: SPIKE!</div>` : `<div>t=${r.t}: voltage ${r.v.toFixed(2)}</div>`).join("") || "<div>Type some numbers, like 0.3, 0.5</div>";
+  if (!W || !rows.length) { s.innerHTML = ""; return; }
+  const L = 46, R = 16, T = 18, B = 34, n = rows.length;
+  const top = Math.max(th * 1.35, ...rows.map(r => r.v), ...ins) || 1;
+  const X = i => L + (i + 0.5) * (W - L - R) / n, Y = v => H - B - Math.max(0, v) / top * (H - T - B), bw = Math.max(2, (W - L - R) / n * 0.5);
+  let g = "";
+  for (let k = 0; k <= 4; k++) { const v = top * k / 4, y = Y(v); g += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="#2f2852"/><text x="${L - 8}" y="${y + 4}" text-anchor="end" fill="#a39db3">${v.toFixed(1)}</text>`; }
+  rows.forEach((r, i) => { g += `<rect x="${X(i) - bw / 2}" y="${Y(r.c)}" width="${bw}" height="${Y(0) - Y(r.c)}" fill="#4a4370" opacity=".8"/>`; });
+  g += `<line x1="${L}" x2="${W - R}" y1="${Y(th)}" y2="${Y(th)}" stroke="#ff4d6d" stroke-dasharray="6 6" stroke-width="1.5"/><text x="${L + 6}" y="${Y(th) - 8}" fill="#ff8fa3">threshold ${th.toFixed(2)}</text>`;
+  // the voltage path: rises to v at each tick, and drops to 0 right after a spike
+  let d = `M${L},${Y(0)}`, prev = 0;
+  rows.forEach((r, i) => { const x0 = X(i) - (W - L - R) / n / 2; d += ` L${x0},${Y(prev * leak)} L${X(i)},${Y(r.v)}`; prev = r.spk ? 0 : r.v; if (r.spk) d += ` L${X(i) + 1},${Y(0)}`; });
+  g += `<path d="${d}" fill="none" stroke="#4fd8e6" stroke-width="2.5" stroke-linejoin="round"/>`;
+  rows.forEach((r, i) => {
+    if (r.spk) g += `<line x1="${X(i)}" x2="${X(i)}" y1="${T}" y2="${Y(0)}" stroke="#ff4d6d" stroke-width="4"/><circle cx="${X(i)}" cy="${T + 2}" r="5" fill="#ff4d6d"/>`;
+    else g += `<circle cx="${X(i)}" cy="${Y(r.v)}" r="3.5" fill="#4fd8e6"/>`;
+    if (n <= 16 || i % Math.ceil(n / 12) === 0) g += `<text x="${X(i)}" y="${H - 12}" text-anchor="middle" fill="#a39db3">t=${r.t}</text>`;
+  });
+  s.innerHTML = g;
+}
+["lk", "th", "ins"].forEach(id => $(id).addEventListener("input", drawScope));
+$("steady").onclick = () => { $("ins").value = Array(30).fill(0.15).join(", "); drawScope(); };
+$("burst").onclick = () => { $("ins").value = "0.6, 0.6, 0, 0, 0, 0, 0.2, 0.2, 0.2, 0.2, 0.9, 0, 0, 0.4, 0.4, 0.4, 0, 0, 0, 1.2, 0, 0.3, 0.3, 0.3"; drawScope(); };
+$("mine").onclick = () => { $("ins").value = "0.3, 0.3, 0.3, 0.0, 0.5, 0.6"; $("lk").value = 0.9; $("th").value = 1; drawScope(); };
+const scopeRO = new ResizeObserver(drawScope); scopeRO.observe($("scope"));
+
+/* ---------- 2. The spiking brain ---------- */
+let S = null, N = null, info = null, running = false, follow = { l: 0, i: 0 }, hist = [], rateSum = 0, rateN = 0;
+const flash = [];
+const cells = [];
+$("grid").innerHTML = [0, 1, 2, 3].map(l => `<div class="layer"><div style="display:flex;justify-content:space-between;margin-bottom:6px"><span>Layer ${l + 1}</span><span><b id="lr${l}">0</b> fired</span></div><canvas id="cv${l}" width="32" height="16" aria-label="Layer ${l + 1} neurons"></canvas></div>`).join("");
+for (let l = 0; l < 4; l++) {
+  const cv = $("cv" + l); cells.push(cv.getContext("2d")); flash.push(new Float32Array(512));
+  cv.addEventListener("click", e => { const r = cv.getBoundingClientRect(); const cx = Math.floor((e.clientX - r.left) / r.width * 32), cy = Math.floor((e.clientY - r.top) / r.height * 16); follow = { l, i: cy * 32 + cx }; hist = []; drawTrace(); });
+}
+function paint() {
+  if (!S || !S.trace) return;
+  S.trace.layers.forEach((lt, l) => {
+    const ctx = cells[l], img = ctx.createImageData(32, 16), f = flash[l];
+    for (let i = 0; i < 512; i++) {
+      if (lt.spk[i]) f[i] = 1;
+      const v = Math.max(0, Math.min(1, lt.after[i])), k = f[i];
+      // charge: violet-black to cyan; spike flash: coral
+      let r = 22 + v * (79 - 22), g = 18 + v * (216 - 18), b = 42 + v * (230 - 42);
+      r = r * (1 - k) + 255 * k; g = g * (1 - k) + 77 * k; b = b * (1 - k) + 109 * k;
+      img.data.set([r, g, b, 255], i * 4); f[i] *= 0.45;
+    }
+    ctx.putImageData(img, 0, 0);
+    let c = 0; for (let i = 0; i < 512; i++) c += lt.spk[i]; $("lr" + l).textContent = c;
+  });
+}
+function drawTrace() {
+  const s = $("trace"), W = s.clientWidth, H = s.clientHeight;
+  $("traceNote").textContent = `Following layer ${follow.l + 1}, neuron ${follow.i}: its charge on the last ${hist.length} letters. Coral = fired.`;
+  if (!W) return;
+  const n = 60, L = 8, R = 8, T = 10, B = 22, X = i => L + i * (W - L - R) / (n - 1), Y = v => H - B - Math.max(0, Math.min(1.4, v)) / 1.4 * (H - T - B);
+  let g = `<line x1="${L}" x2="${W - R}" y1="${Y(1)}" y2="${Y(1)}" stroke="#ff4d6d" stroke-dasharray="5 5"/>`;
+  const h = hist.slice(-n), off = n - h.length;
+  if (h.length > 1) g += `<polyline fill="none" stroke="#4fd8e6" stroke-width="2" points="${h.map((p, i) => X(off + i) + "," + Y(p.v)).join(" ")}"/>`;
+  h.forEach((p, i) => { if (p.s) g += `<line x1="${X(off + i)}" x2="${X(off + i)}" y1="${T}" y2="${Y(0)}" stroke="#ff4d6d" stroke-width="3"/>`; g += i % 4 === 0 || i === h.length - 1 ? `<text x="${X(off + i)}" y="${H - 6}" text-anchor="middle" fill="#a39db3" style="font-family:'IM Fell English',serif;font-size:14px">${esc(p.ch === "\n" ? "↵" : p.ch === " " ? "·" : p.ch)}</text>` : ""; });
+  s.innerHTML = g;
+}
+const traceRO = new ResizeObserver(drawTrace); traceRO.observe($("trace").parentNode);
+
+function feed(m, ids) { let lg; for (const id of ids) lg = m.step(id); return lg; }
+function record(ch) {
+  const t = S.trace; let fired = 0;
+  t.layers.forEach(lt => { for (let i = 0; i < 512; i++) fired += lt.spk[i]; });
+  const rate = fired / 2048; rateSum += rate; rateN++;
+  $("sRate").textContent = (100 * rate).toFixed(1) + "%";
+  $("sAvg").textContent = (100 * rateSum / rateN).toFixed(1) + "%";
+  $("sOps").textContent = (100 * rateSum / rateN).toFixed(0) + "%";
+  const lt = t.layers[follow.l]; hist.push({ v: lt.volt[follow.i], s: lt.spk[follow.i], ch }); if (hist.length > 200) hist.shift();
+  paint(); drawTrace();
+}
+let logits = null;
+function start() {
+  S.reset(); hist = []; rateSum = 0; rateN = 0;
+  const p = $("prompt").value || "\n", ids = S.encode(p);
+  $("out").innerHTML = `<span class="prompt">${esc(p)}</span>`;
+  logits = null; for (const id of ids.length ? ids : [0]) { logits = S.step(id); record(S.chars[id]); }
+}
+function oneLetter() {
+  if (!logits) start();
+  const id = S.sample(S.probs(logits, 0.8, 40)); logits = S.step(id); record(S.chars[id]);
+  $("out").insertAdjacentText("beforeend", S.chars[id]);
+  const pg = $("out").parentNode; pg.scrollTop = pg.scrollHeight;
+}
+let count = 0;
+function loop() { if (!running) return; oneLetter(); if (++count >= 400) { running = false; return; } setTimeout(loop, 1000 / +$("spd").value); }
+$("write").onclick = () => { if (!S) return; start(); running = true; count = 0; loop(); };
+$("stepb").onclick = () => { if (!S) return; running = false; oneLetter(); };
+$("stopb").onclick = () => { running = false; };
+$("prompt").addEventListener("change", () => { logits = null; });
+
+/* ---------- 3. Side by side ---------- */
+function writeWith(m, prompt, n, seed) {
+  let s = seed; const rnd = () => (s = s * 16807 % 2147483647) / 2147483647;
+  m.reset(); let lg = feed(m, m.encode(prompt).length ? m.encode(prompt) : [0]); let out = "";
+  for (let k = 0; k < n; k++) { const id = m.sample(m.probs(lg, 0.8, 40), rnd()); out += m.chars[id]; lg = m.step(id); }
+  return out;
+}
+$("both").onclick = () => {
+  if (!S || !N) return;
+  const p = $("prompt2").value || "\n", seed = 1 + Math.floor(Math.random() * 1e6);
+  // the spiking brain on the right uses its own copy so the live grid above isn't disturbed
+  const S2 = new TinyGPT(spikeData);
+  $("outN").innerHTML = `<span class="prompt">${esc(p)}</span>${esc(writeWith(N, p, 500, seed))}`;
+  $("outS").innerHTML = `<span class="prompt">${esc(p)}</span>${esc(writeWith(S2, p, 500, seed))}`;
+};
+function table() {
+  const r = info.runs, fmt = x => x.toFixed(3), bits = x => (x / Math.LN2).toFixed(2), mins = s => Math.round(s / 60) + " min";
+  $("score").tBodies[0].innerHTML = [["Normal brain", r.normal, "100% (all, every letter)"], ["Spiking brain", r.spiking, (100 * r.spiking.spike_rate).toFixed(1) + "% (fire = 1, rest = 0)"]]
+    .map(([n, x, a]) => `<tr><td>${n}</td><td class="num">${fmt(x.val)}</td><td class="num">${bits(x.val)}</td><td class="num">${a}</td><td class="num">${mins(x.seconds)}</td></tr>`).join("");
+  if (info.title) $("vsTitle").textContent = info.title;
+  if (info.lede) $("vsLede").textContent = info.lede;
+}
+function drawCurve() {
+  const s = $("curve"), W = s.clientWidth, H = s.clientHeight; if (!W || !info) return;
+  const L = 48, R = 96, T = 16, B = 34, hs = [["normal", "var(--blue)", "Normal"], ["spiking", "var(--acc)", "Spiking"]];
+  const all = hs.flatMap(([k]) => info.runs[k].history), maxS = Math.max(...all.map(h => h.step)), lo = 1.4, hi = 2.8;
+  const X = v => L + v / maxS * (W - L - R), Y = v => T + (hi - Math.min(hi, v)) / (hi - lo) * (H - T - B);
+  let g = "";
+  for (let v = lo; v <= hi + 1e-9; v += 0.2) g += `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 8}" y="${Y(v) + 4}" text-anchor="end">${v.toFixed(1)}</text>`;
+  for (let st = 0; st <= maxS; st += W < 520 ? 1500 : 500) g += `<text x="${X(st)}" y="${H - 10}" text-anchor="middle">${st}</text>`;
+  hs.forEach(([k, c, name]) => {
+    const h = info.runs[k].history; const last = h[h.length - 1];
+    g += `<polyline fill="none" stroke="${c}" stroke-width="2.5" points="${h.map(p => X(p.step) + "," + Y(p.val)).join(" ")}"/>`;
+    g += `<text x="${X(last.step) + 8}" y="${Y(last.val) + (k === "spiking" ? -6 : 14)}" style="fill:${c};font-weight:600">${name} ${last.val.toFixed(2)}</text>`;
+  });
+  s.innerHTML = g;
+}
+const curveRO = new ResizeObserver(drawCurve); curveRO.observe($("curve").parentNode);
+
+let spikeData = null;
+(async () => {
+  try {
+    const [a, b, c] = await Promise.all(["spiking.json", "normal.json", "compare.json"].map(f => fetch(f).then(r => { if (!r.ok) throw new Error(f); return r.json(); })));
+    spikeData = a; S = new TinyGPT(a); N = new TinyGPT(b); info = c;
+    table(); drawCurve();
+    $("out").innerHTML = '<span class="empty">Press Write and watch the grid.</span>';
+    start(); paint(); drawTrace();
+  } catch (e) { $("loading").textContent = "Couldn't load the brains (" + e.message + "). Try reloading the page."; }
+})();
+}
+</script>
+</body>
+</html>
