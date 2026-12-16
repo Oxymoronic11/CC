@@ -42,9 +42,12 @@ class Shuffle(torch.autograd.Function):
 class WakeGroups(nn.Module):
     """A layer of neurons split into groups ("experts"). Each word wakes exactly one group."""
 
-    def __init__(self, C, groups, hidden, block_size, sticky):
+    def __init__(self, C, groups, hidden, block_size, sticky, hops=1):
         super().__init__()
-        self.G, self.sticky = groups, sticky
+        # hops > 1 is the "vortex": the groups sit in a ring. The router only picks where a word
+        # ENTERS the ring; the word then flows on to the next group, and the next, for `hops` groups
+        # in fixed circular order (group g -> g+1 -> g+2 ...), each adding its bit to the word.
+        self.G, self.sticky, self.hops = groups, sticky, hops
         self.router = nn.Linear(C, groups, bias=False)   # decides which group each word wakes
         self.w1 = nn.Parameter(torch.randn(groups, C, hidden) * 0.02)
         self.b1 = nn.Parameter(torch.zeros(groups, hidden))
@@ -87,8 +90,12 @@ class WakeGroups(nn.Module):
         outs, s = [], 0
         for g, n in enumerate(counts):
             if n:
-                h = F.gelu(xs[s:s + n] @ self.w1[g] + self.b1[g])
-                outs.append(h @ self.w2[g] + self.b2[g])
+                z = xs[s:s + n]
+                for hop in range(self.hops):                           # vortex: g, g+1, g+2 ... around the ring
+                    r = (g + hop) % self.G
+                    h = F.gelu(z @ self.w1[r] + self.b1[r])
+                    z = z + h @ self.w2[r] + self.b2[r]                # each hop builds on the one before
+                outs.append(z - xs[s:s + n])                           # what the ring added to these words
             s += n
         ys = torch.cat(outs, 0)
         y = Shuffle.apply(ys, inverse, order)                          # back to the original word order
@@ -124,7 +131,8 @@ class Block(nn.Module):
         C = cfg.n_embd
         self.ln1, self.attn, self.ln2 = nn.LayerNorm(C), CausalSelfAttention(cfg), nn.LayerNorm(C)
         if spec.get("wake"):
-            self.mlp = WakeGroups(C, spec["wake"], spec.get("group_hidden", 2 * C), cfg.block_size, spec.get("sticky", False))
+            self.mlp = WakeGroups(C, spec["wake"], spec.get("group_hidden", 2 * C), cfg.block_size, spec.get("sticky", False),
+                                  spec.get("hops", 1))
         else:
             self.mlp = MLP(cfg)
 
@@ -170,7 +178,7 @@ class ResearchGPT(nn.Module):
         for b in self.blocks:
             if isinstance(b.mlp, WakeGroups):
                 per = b.mlp.w1[0].numel() + b.mlp.w2[0].numel() + b.mlp.b1[0].numel() + b.mlp.b2[0].numel()
-                n -= per * (b.mlp.G - 1)
+                n -= per * (b.mlp.G - b.mlp.hops)  # a vortex word visits `hops` groups
         return n
 
     def forward(self, idx, targets=None):
