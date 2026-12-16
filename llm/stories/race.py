@@ -6,6 +6,7 @@ race.py - the "do more with less" research race. Trains each contestant for the 
     python race.py --only sticky wake      # just some contestants
     python race.py --only coach            # just the counting coach (added later)
     python race.py --final                 # the final: base36, loop18, wake, 3 hours each (~9 hours)
+    python race.py --final --only loopwake # add looped wake to the final (3 hours)
 
 Every contestant trains for exactly the same number of minutes (by the clock, not by steps).
 
